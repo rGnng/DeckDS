@@ -67,6 +67,9 @@ public:
     // Reports the queue index consumed on advance, or -1 if playback reaches the end.
     std::optional<int> update();
     std::optional<int> playToggle();
+    void pause();
+    void setPhoneCallActive(bool active);
+    bool callInProgress() const { return phoneCallActive; }
     void playFrom(std::vector<int> order, int index = 0);
     void playNow(int trackIndex);
     void playQueued(int index);
@@ -106,6 +109,8 @@ private:
     int lastDownQueuedFrames = 0;
     bool audioUnavailable = false, speakerUnavailable = false, systemVolume = false;
     bool bluetoothAudio = false;
+    bool phoneCallActive = false;
+    bool resumeAfterPhoneCall = false;
     bool useSystemRoute = false;
     std::optional<OutputVolume::Sink> systemOutput;
     float musicGain() const;
@@ -115,6 +120,7 @@ private:
     void recordPlayed();
     void start(int index);
     void stop();
+    void setPlaying(bool active);
     void resetAudio(bool flushStream = true);
 };
 

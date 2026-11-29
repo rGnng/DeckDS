@@ -8,6 +8,7 @@
 #include <random>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace {
 constexpr int sampleRate = 48000;
@@ -195,8 +196,9 @@ void Player::start(int index)
     ++catalogRevision;
     current = index;
     seconds = 0;
-    playing = true;
-    currentStarted = true;
+    resumeAfterPhoneCall = false;
+    playing = !phoneCallActive;
+    currentStarted = playing;
     resetAudio();
 }
 
@@ -205,6 +207,7 @@ void Player::stop()
     ++catalogRevision;
     current = -1;
     seconds = 0;
+    resumeAfterPhoneCall = false;
     playing = false;
     resetAudio(tones.empty());
 }
@@ -218,6 +221,8 @@ void Player::recordPlayed()
 
 std::optional<int> Player::playToggle()
 {
+    if (phoneCallActive)
+        return std::nullopt;
     if (!track()) {
         if (!queue.empty())
             return next();
@@ -229,13 +234,39 @@ std::optional<int> Player::playToggle()
             return std::nullopt;
         return -1;
     }
+    setPlaying(!playing);
+    return std::nullopt;
+}
+
+void Player::setPlaying(bool active)
+{
+    if (playing == active)
+        return;
     if (playing && mediaPlayback)
         seconds = std::max(seconds, mediaPlayback->snapshot().seconds);
-    playing = !playing;
+    playing = active;
     if (playing)
         currentStarted = true;
     resetAudio(playing && tones.empty());
-    return std::nullopt;
+}
+
+void Player::pause()
+{
+    resumeAfterPhoneCall = false;
+    setPlaying(false);
+}
+
+void Player::setPhoneCallActive(bool active)
+{
+    if (phoneCallActive == active)
+        return;
+    phoneCallActive = active;
+    if (active) {
+        resumeAfterPhoneCall = playing;
+        setPlaying(false);
+    } else if (std::exchange(resumeAfterPhoneCall, false) && canPlayTrack(current)) {
+        setPlaying(true);
+    }
 }
 
 void Player::playFrom(std::vector<int> order, int index)

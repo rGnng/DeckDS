@@ -75,8 +75,9 @@ constexpr float firstSettingsRowHeight = 152.f;
 constexpr float settingsRowHeight = 136.f;
 constexpr float settingsRowGap = 14.f;
 constexpr float carVolumeLeft = 307.f;
-constexpr float carVolumeWidth = 400.f;
-constexpr int firstCarAudioRow = 3;
+constexpr float carVolumeWidth = 530.f;
+constexpr int carAudioSwitchRow = 3;
+constexpr int firstCarAudioRow = carAudioSwitchRow + 1;
 constexpr float sheetOptionPitch = 92.f;
 constexpr float audioOutputListHeight = 5 * sheetOptionPitch;
 constexpr float trailingGlyphPadding = 12.f;
@@ -285,8 +286,7 @@ void DeckUi::update(double dt)
     if (powerDown && !poweredOff && (powerTime += dt) >= 3) {
         powerLong = poweredOff = true;
         screenOff = false;
-        if (player.playing)
-            player.playToggle();
+        player.pause();
     }
     if (tab == Tab::Queue)
         rows();
@@ -303,8 +303,8 @@ void DeckUi::update(double dt)
         const bool bluetoothOutputLost = usingBluetoothOutput && (!bluetoothOutput || outputChanged);
         refreshBluetooth = (usingBluetoothOutput || bluetoothOutput) && outputChanged;
         usingBluetoothOutput = bluetoothOutput;
-        if (bluetoothOutputLost && player.playing)
-            player.playToggle();
+        if (bluetoothOutputLost)
+            player.pause();
         player.useSystemOutput(output);
     }
     if (previousVolume && hardwareVolume && previousVolume != hardwareVolume)
@@ -605,12 +605,14 @@ void DeckUi::button(Draw& d, Rect r, Action action, int value, std::string_view 
                     std::optional<Color> background, std::optional<Color> ink, int vfdSize, int corner, bool marker,
                     Size labelSize, Align glyphAlign)
 {
-    hit(r, action, value);
     const auto& p = d.p();
-    const bool down = (pressed && pressed->action == action && pressed->data == value && !dragging &&
-                       inside(r, pressed->box.x + pressed->box.w / 2, pressed->box.y + pressed->box.h / 2)) ||
-                      isUiHeld(action, value);
-    const float amount = activePressAmount(action, value, r);
+    const bool enabled = action != Action::None;
+    if (enabled)
+        hit(r, action, value);
+    const bool down = enabled && ((pressed && pressed->action == action && pressed->data == value && !dragging &&
+                                   inside(r, pressed->box.x + pressed->box.w / 2, pressed->box.y + pressed->box.h / 2)) ||
+                                  isUiHeld(action, value));
+    const float amount = enabled ? activePressAmount(action, value, r) : 0.f;
     const float radius = d.vfd() ? 2 : corner;
     const float scale = 1 - buttonPressShrink * amount;
     const float dx = even((1 - scale) * r.w / 2);
@@ -826,8 +828,10 @@ void DeckUi::transport(Draw& d)
 
     button(d, {16, 348, 172, 172}, Action::Previous, 0, "prev", {}, false, false, 48,
            std::nullopt, std::nullopt, 48, 18);
-    button(d, {204, 348, 428, 172}, Action::Play, 0, player.playing ? "pause" : "play",
-           {}, false, true, 56, std::nullopt, std::nullopt, 64, 18);
+    const bool playEnabled = !player.callInProgress();
+    button(d, {204, 348, 428, 172}, playEnabled ? Action::Play : Action::None, 0,
+           player.playing ? "pause" : "play", {}, false, playEnabled, 56,
+           std::nullopt, playEnabled ? std::nullopt : std::optional(p.dim), 64, 18);
     button(d, {648, 348, 172, 172}, Action::Next, 0, "next", {}, false, false, 48,
            std::nullopt, std::nullopt, 48, 18);
     button(d, {836, 348, 172, 172}, Action::Star, player.current,
@@ -1494,24 +1498,25 @@ void DeckUi::catalog(Draw& d)
             }
         } else {
             const auto& track = player.tracks[row.track];
-            const bool nowPlaying = isQueue ? row.queuePart == QueuePart::Current : row.track == player.current;
+            const bool currentTrack = isQueue ? row.queuePart == QueuePart::Current : row.track == player.current;
+            const auto playbackIcon = player.playing ? "play" : "pause";
             const bool albumMode = row.albumTrack;
             const float art = albumMode ? 56.f : 76.f;
             const float artX = cell.x + 20.f;
             const float artY = cell.y + even((cell.h - art) / 2);
             if (albumMode) {
                 d.frame({artX, artY, art, art}, d.vfd() ? 2 : 12,
-                        nowPlaying ? p.accent : p.elevated, nowPlaying ? p.accent : p.strong);
-                if (nowPlaying)
-                    d.icon("play", {artX + 14, artY + 14, 28, 28}, p.accentInk, 32);
+                        currentTrack ? p.accent : p.elevated, currentTrack ? p.accent : p.strong);
+                if (currentTrack)
+                    d.icon(playbackIcon, {artX + 14, artY + 14, 28, 28}, p.accentInk, 32);
                 else
                     d.label(twoDigits(track.number), {artX, artY, art, art},
                             Size::Body, p.dim, Face::Mono, Align::Center, true);
             } else {
                 d.art(cover, {artX, artY, art, art}, 12);
-                if (nowPlaying) {
+                if (currentTrack) {
                     d.round({artX + 44, artY + 44, 28, 28}, d.vfd() ? 2 : 8, p.accent);
-                    d.icon("play", {artX + 50, artY + 50, 16, 16}, p.accentInk, 16);
+                    d.icon(playbackIcon, {artX + 50, artY + 50, 16, 16}, p.accentInk, 16);
                 }
             }
             const float titleX = artX + art + 16.f;
@@ -1914,26 +1919,28 @@ void DeckUi::overlay(Draw& d)
                sheetSelection == 0, carPlaySpeaker, 32, p.elevated, std::nullopt, 0, 14, false, Size::Body);
         button(d, {636, 134, 348, 70}, Action::CarAudio, 1, {}, "System Default",
                sheetSelection == 1, !carPlaySpeaker, 32, p.elevated, std::nullopt, 0, 14, false, Size::Body);
+        d.frame({16, 232, 992, 82}, d.vfd() ? 2 : 16, p.card, p.strong);
+        d.label("CarPlay Audio", {40, 232, 690, 82}, Size::Body, p.text, Face::Display, Align::Left, true);
+        button(d, {848, 242, 136, 62}, Action::CarAudioToggle, 0, {}, carPlayAudioEnabled ? "On" : "Off",
+               sheetSelection == carAudioSwitchRow, carPlayAudioEnabled, 32, p.elevated,
+               std::nullopt, 0, 14, false, Size::Body);
         constexpr std::array<std::string_view, 4> labels{"Media", "Navigation", "Siri", "Phone calls"};
         for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
-            const float y = 232.f + 116.f * i;
-            const bool enabled = carPlayAudioEnabled[i];
+            const float y = 328.f + 90.f * i;
             const bool focused = sheetSelection == firstCarAudioRow + i;
-            d.frame({16, y, 992, 104}, d.vfd() ? 2 : 16, p.card, focused ? p.accent : p.strong);
-            d.label(labels[i], {40, y, 244, 104}, Size::Body, p.text, Face::Display, Align::Left, true);
-            const auto volumeInk = enabled ? p.accent : p.dim;
+            d.frame({16, y, 992, 80}, d.vfd() ? 2 : 16, p.card, focused ? p.accent : p.strong);
+            d.label(labels[i], {40, y, 244, 80}, Size::Body, p.text, Face::Display, Align::Left, true);
+            const auto volumeInk = carPlayAudioEnabled ? p.accent : p.dim;
             const float thumb = carVolumeLeft + even(carVolumeWidth * carPlayVolume[i] / 100.f);
-            d.round({carVolumeLeft, y + 46, carVolumeWidth, 12}, 6, p.strong);
+            d.round({carVolumeLeft, y + 34, carVolumeWidth, 12}, 6, p.strong);
             if (thumb > carVolumeLeft)
-                d.round({carVolumeLeft, y + 46, thumb - carVolumeLeft, 12}, 6, volumeInk);
-            d.frame({thumb - 14, y + 36, 28, 32}, d.vfd() ? 2 : 9, volumeInk, p.card);
-            hit({carVolumeLeft - 18, y + 14, carVolumeWidth + 36, 76}, Action::CarAudioVolume, i);
-            d.label(std::to_string(carPlayVolume[i]) + "%", {733, y, 104, 104},
+                d.round({carVolumeLeft, y + 34, thumb - carVolumeLeft, 12}, 6, volumeInk);
+            d.frame({thumb - 14, y + 24, 28, 32}, d.vfd() ? 2 : 9, volumeInk, p.card);
+            hit({carVolumeLeft - 18, y + 6, carVolumeWidth + 36, 68}, Action::CarAudioVolume, i);
+            d.label(std::to_string(carPlayVolume[i]) + "%", {872, y, 104, 80},
                     Size::Sub, p.text, Face::Mono, Align::Center, true);
-            button(d, {848, y + 16, 136, 72}, Action::CarAudioToggle, i, {}, enabled ? "On" : "Off",
-                   false, enabled, 32, p.elevated, std::nullopt, 0, 14, false, Size::Body);
         }
-        d.label("All off requests iPhone audio at the next connection", {40, 700, 948, 50}, Size::Sub, p.dim);
+        d.label("Audio routing changes when CarPlay reconnects", {40, 700, 948, 50}, Size::Sub, p.dim);
         return;
     }
 
@@ -2674,8 +2681,8 @@ void DeckUi::toggleLid()
 {
     lid = !lid;
     if (lid) {
-        if (!pocket && player.playing)
-            player.playToggle();
+        if (!pocket)
+            player.pause();
         cancelInput();
     }
 }
@@ -3068,8 +3075,8 @@ void DeckUi::activate(Action action, int data)
         sheetSelection = data;
         break;
     case Action::CarAudioToggle:
-        carPlayAudioEnabled[data] = !carPlayAudioEnabled[data];
-        sheetSelection = firstCarAudioRow + data;
+        carPlayAudioEnabled = !carPlayAudioEnabled;
+        sheetSelection = carAudioSwitchRow;
         break;
     case Action::CarAudioVolume: break;
     case Action::CarPlay: carPlayResumeRequested = true; break;
@@ -3797,11 +3804,11 @@ void DeckUi::sheetKey(SDL_Keycode value)
         const bool onAudioOutput = sheetSelection < 2;
         if (value == SDLK_UP) {
             if (onAudioOutput) sheetSelection = 2;
-            else if (sheetSelection == firstCarAudioRow) sheetSelection = carPlaySpeaker ? 0 : 1;
-            else if (sheetSelection > firstCarAudioRow) --sheetSelection;
+            else if (sheetSelection == carAudioSwitchRow) sheetSelection = carPlaySpeaker ? 0 : 1;
+            else if (sheetSelection >= firstCarAudioRow) --sheetSelection;
         } else if (value == SDLK_DOWN) {
             if (sheetSelection == 2) sheetSelection = carPlaySpeaker ? 0 : 1;
-            else if (onAudioOutput) sheetSelection = firstCarAudioRow;
+            else if (onAudioOutput) sheetSelection = carAudioSwitchRow;
             else if (sheetSelection < firstCarAudioRow + static_cast<int>(carPlayVolume.size()) - 1) ++sheetSelection;
         } else if (value == SDLK_LEFT || value == SDLK_RIGHT) {
             if (onAudioOutput) sheetSelection = value == SDLK_LEFT ? 0 : 1;
@@ -3812,7 +3819,7 @@ void DeckUi::sheetKey(SDL_Keycode value)
         } else if (confirm(value)) {
             if (onAudioOutput) activate(Action::CarAudio, sheetSelection);
             else if (sheetSelection == 2) activate(Action::CarPlay, 2);
-            else activate(Action::CarAudioToggle, sheetSelection - firstCarAudioRow);
+            else if (sheetSelection == carAudioSwitchRow) activate(Action::CarAudioToggle, 0);
         }
         return;
     }
@@ -4500,7 +4507,8 @@ WebConfigState::Playback DeckUi::webPlayback() const
     state.available = !poweredOff;
     state.playing = player.playing;
     state.muted = volume.silent();
-    state.canPlay = track || !player.queue.empty() || !player.played.empty() || !player.history.empty();
+    state.canPlay = !player.callInProgress() &&
+                    (track || !player.queue.empty() || !player.played.empty() || !player.history.empty());
     state.canPrevious = track || !player.history.empty();
     state.canNext = track || !player.queue.empty() || (player.repeat == 1 && !player.history.empty());
     return state;
@@ -4514,9 +4522,11 @@ void DeckUi::applyWebPlayback(const WebPlaybackCommand& command)
     switch (command.action) {
     case WebAction::Previous: activate(Action::Previous, 0); break;
     case WebAction::Play:
-    case WebAction::Pause:
-        if (player.playing != (command.action == WebAction::Play))
+        if (!player.playing)
             activate(Action::Play, 0);
+        break;
+    case WebAction::Pause:
+        player.pause();
         break;
     case WebAction::Next: activate(Action::Next, 0); break;
     case WebAction::Seek:

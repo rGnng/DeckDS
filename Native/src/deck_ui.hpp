@@ -33,7 +33,7 @@ public:
     bool carPlayConnected = false;
     bool carPlayEnabled = false;
     bool carPlaySpeaker = true;
-    std::array<bool, 4> carPlayAudioEnabled{true, true, true, false};
+    bool carPlayAudioEnabled = true;
     std::array<int, 4> carPlayVolume{95, 95, 95, 95};
     bool carPlayResumeRequested = false;
     std::string mediaStatus;

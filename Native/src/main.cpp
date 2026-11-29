@@ -1085,12 +1085,9 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             return;
         std::ostringstream settings;
         settings << (app.carPlaySpeaker ? "speaker" : "system") << '\n'
-                 << (app.carPlayAudioEnabled.back() ? "calls-on" : "calls-off") << '\n';
+                 << (app.carPlayAudioEnabled ? "audio-on" : "audio-off") << '\n';
         for (const int volume : app.carPlayVolume)
             settings << volume << ' ';
-        settings << '\n';
-        for (size_t i = 0; i + 1 < app.carPlayAudioEnabled.size(); ++i)
-            settings << (app.carPlayAudioEnabled[i] ? 1 : 0) << ' ';
         settings << '\n';
         savePreviewSettings(carAudioFile, settings.str());
     };
@@ -1098,19 +1095,19 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         app.carPlayEnabled = true;
         carPlayWindow->carPlay = std::make_unique<carplayds::Panel>(carPlayFrameEvent);
         if (std::ifstream route(carAudioFile); route) {
-            std::string output, calls;
-            route >> output >> calls;
+            std::string output, audioMode;
+            route >> output >> audioMode;
             app.carPlaySpeaker = output != "system";
-            app.carPlayAudioEnabled.back() = calls == "calls-on";
+            app.carPlayAudioEnabled = audioMode != "audio-off";
             std::array<int, 4> volumes{};
             if (route >> volumes[0] >> volumes[1] >> volumes[2] >> volumes[3]) {
                 carVolumesLoaded = true;
                 for (size_t i = 0; i < volumes.size(); ++i)
                     app.carPlayVolume[i] = std::clamp(volumes[i], 0, 100);
-                for (size_t i = 0; i + 1 < app.carPlayAudioEnabled.size(); ++i) {
-                    bool enabled;
-                    if (route >> enabled)
-                        app.carPlayAudioEnabled[i] = enabled;
+                if (audioMode == "calls-off") {
+                    bool media = true, navigation = true, siri = true;
+                    if (route >> media >> navigation >> siri)
+                        app.carPlayAudioEnabled = media || navigation || siri;
                 }
             }
         }
@@ -1124,6 +1121,10 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     while (running) {
         SDL_Event event;
 #ifdef DECKDS_CARPLAY
+        if (carPlayWindow) {
+            if (const auto call = carPlayWindow->carPlay->phoneCallActive())
+                app.player.setPhoneCallActive(*call);
+        }
         const Uint64 frameDeadline = tick + activeFrameNs;
         bool presentedCarPlayEarly = false;
         const auto pollEvent = [&] {
