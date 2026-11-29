@@ -4018,10 +4018,9 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
     }
     if (value == SDLK_LEFTBRACKET && !repeated) { holdAction({}, Action::Previous); return; }
     if (value == SDLK_RIGHTBRACKET && !repeated) { holdAction({}, Action::Next); return; }
-    const bool albumShortcut = controller && value == SDLK_AC_BACK;
-    if ((value == SDLK_H || albumShortcut) && !repeated) {
-        beginTwoStep("confirm", Action::Album, player.current, [this, index = player.current, albumShortcut] {
-            if (albumShortcut || details.empty())
+    if (value == SDLK_H && !repeated) {
+        beginTwoStep("confirm", Action::Album, player.current, [this, index = player.current] {
+            if (details.empty())
                 openAlbum(index);
             else
                 setTab(0);
@@ -4107,8 +4106,13 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         return;
     }
     if (value == SDLK_Y && !repeated) {
-        if (tab == Tab::Deck) holdAction({}, Action::Context, player.current);
-        else holdAction({}, Action::RowMenu, selection);
+        const Action action = tab == Tab::Deck ? Action::Context : Action::RowMenu;
+        const int data = tab == Tab::Deck ? player.current : selection;
+        beginTwoStep({}, action, data, [this, action, data] {
+            activate(action, data);
+            if (sheet == Sheet::Track)
+                keypad = true;
+        });
         return;
     }
     if ((value == SDLK_SLASH || value == SDLK_F) && tab != Tab::Deck && tab != Tab::Queue && details.empty()) {

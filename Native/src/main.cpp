@@ -979,22 +979,19 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             case SDL_EVENT_KEY_UP: {
                 const bool down = event.type == SDL_EVENT_KEY_DOWN;
                 auto key = event.key.key;
-                const char* shortcut = nullptr;
-                if (nibosShortcuts) {
-                    if (key == SDLK_AC_BACK || key == SDLK_SLEEP) {
-                        key = SDLK_AC_BACK;
-                        shortcut = "Back";
-                    } else if (key == SDLK_MEDIA_PLAY_PAUSE) {
-                        key = SDLK_SPACE;
-                        shortcut = "Play/Pause";
-                    }
+                if (nibosShortcuts && (key == SDLK_AC_BACK || key == SDLK_SLEEP)) {
+                    lastControllerEvent = WebDebugState::ControllerEvent{"Back", SDL_GetTicks(), down};
+                    break;
                 }
-                if (shortcut)
-                    lastControllerEvent = WebDebugState::ControllerEvent{shortcut, SDL_GetTicks(), down};
+                const bool playPauseShortcut = nibosShortcuts && key == SDLK_MEDIA_PLAY_PAUSE;
+                if (playPauseShortcut) {
+                    key = SDLK_SPACE;
+                    lastControllerEvent = WebDebugState::ControllerEvent{"Play/Pause", SDL_GetTicks(), down};
+                }
                 for (const auto& view : windows)
                     if (view->kind == Window::Pane::Both)
                         view->studio.keyVisual(app, key, down);
-                app.key(key, down, event.key.repeat, shortcut != nullptr);
+                app.key(key, down, event.key.repeat, playPauseShortcut);
                 break;
             }
             case SDL_EVENT_TEXT_INPUT:
