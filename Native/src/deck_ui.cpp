@@ -21,7 +21,6 @@ constexpr std::string_view tabNames[] = {"DECK", "ALBUMS", "ARTISTS", "PLAYLISTS
 constexpr std::string_view tabIcons[] = {"nav-play", "album", "artist", "playlists", "tracks", "nav-queue"};
 constexpr std::string_view stageIcons[] = {"stage-cover", "stage-vu", "stage-spectrum"};
 constexpr std::string_view themeNames[] = {"Obsidian", "Ceramic", "VFD"};
-constexpr std::string_view outputIcons[] = {"headphones", "speaker", "bluetooth"};
 
 enum TrackOptId {
     OptNone = 0,
@@ -80,7 +79,7 @@ constexpr float trailingGlyphPadding = 12.f;
 constexpr float trailingGlyphGap = 4.f;
 constexpr float buttonPressShrink = .06f;
 constexpr float stickDeadZone = .25f;
-constexpr int bluetoothOutput = 2;
+constexpr int firstBluetoothRow = 1;
 constexpr int audioHeaderSelection = -1;
 constexpr int quickScanOption = 70, fullScanOption = 71;
 
@@ -291,6 +290,19 @@ void DeckUi::update(double dt)
     outputVolume.update();
     const auto hardwareVolume = outputVolume.level();
     player.useSystemVolume(hardwareVolume.has_value());
+    bool refreshBluetooth = false;
+    if (outputVolume.managesOutput()) {
+        const auto* output = outputVolume.defaultOutput();
+        const bool bluetoothOutput = output && outputVolume.route() == OutputVolume::Route::Bluetooth;
+        player.useBluetoothAudio(bluetoothOutput);
+        const bool outputChanged = player.systemOutputChanged(output);
+        const bool bluetoothOutputLost = usingBluetoothOutput && (!bluetoothOutput || outputChanged);
+        refreshBluetooth = (usingBluetoothOutput || bluetoothOutput) && outputChanged;
+        usingBluetoothOutput = bluetoothOutput;
+        if (bluetoothOutputLost && player.playing)
+            player.playToggle();
+        player.useSystemOutput(output);
+    }
     if (previousVolume && hardwareVolume && previousVolume != hardwareVolume)
         volumeTime = .9f;
     if (heldVolumeKey != SDLK_UNKNOWN) {
@@ -303,18 +315,15 @@ void DeckUi::update(double dt)
     }
     if (const auto removedIndex = player.update())
         followQueuePlaybackChange(*removedIndex);
-    const auto bluetoothState = bluetooth.state();
     const auto deviceCount = bluetooth.devices().size();
     bluetooth.update(dt);
-    if (bluetoothState != BluetoothPairing::State::Connected &&
-        bluetooth.state() == BluetoothPairing::State::Connected)
-        output = bluetoothOutput;
-    if (output == bluetoothOutput && bluetooth.connectedDevice().empty())
-        output = 0;
+    if (refreshBluetooth && !bluetooth.busy() &&
+        bluetooth.state() != BluetoothPairing::State::Searching)
+        bluetooth.refreshPaired();
     if (sheet == Sheet::Output && bluetooth.devices().size() < deviceCount) {
         // Removing a device can shift the row captured by an input that is still held.
         const auto deviceAction = [](Action action, int row) {
-            return row >= bluetoothOutput && (action == Action::Option || action == Action::BluetoothUnpair);
+            return row >= firstBluetoothRow && (action == Action::Option || action == Action::BluetoothUnpair);
         };
         if (pressed && deviceAction(pressed->action, pressed->data))
             pressed.reset();
@@ -819,7 +828,10 @@ void DeckUi::transport(Draw& d)
     const bool isMuted = volume.silent();
     button(d, {36, 554, 58, 58}, Action::Mute, 0, isMuted ? "speaker-mute" : "speaker", {},
            false, false, 32, p.elevated);
-    button(d, {930, 554, 58, 58}, Action::Output, 0, outputIcons[output], {},
+    const auto route = audioRoute();
+    const auto outputIcon = route == OutputVolume::Route::Bluetooth ? "bluetooth"
+                          : route == OutputVolume::Route::Headphone ? "headphones" : "speaker";
+    button(d, {930, 554, 58, 58}, Action::Output, 0, outputIcon, {},
            false, false, 32, p.elevated);
     d.frame(volumeTrack, d.vfd() ? 2 : 12, p.bg, isMuted ? alpha(p.strong, .5f) : p.strong);
     const int effVol = isMuted ? 0 : volume.percent;
@@ -1710,14 +1722,28 @@ std::vector<DeckUi::Option> DeckUi::options() const
     }
 }
 
+OutputVolume::Route DeckUi::audioRoute() const
+{
+    using Route = OutputVolume::Route;
+    const auto route = outputVolume.route();
+    return !outputVolume.managesOutput() && bluetoothConnected() ? Route::Bluetooth : route;
+}
+
+bool DeckUi::usesBluetoothOutput(const BluetoothPairing::Device& device) const
+{
+    if (outputVolume.managesOutput())
+        return outputVolume.matchesBluetoothOutput(device.id);
+    return bluetooth.isConnected(device) && audioRoute() == OutputVolume::Route::Bluetooth;
+}
+
 int DeckUi::audioOutputRows() const
 {
-    return bluetoothOutput + static_cast<int>(bluetooth.devices().size());
+    return firstBluetoothRow + static_cast<int>(bluetooth.devices().size());
 }
 
 const BluetoothPairing::Device* DeckUi::audioDevice(int row) const
 {
-    const int index = row - bluetoothOutput;
+    const int index = row - firstBluetoothRow;
     const auto& devices = bluetooth.devices();
     return index >= 0 && index < static_cast<int>(devices.size()) ? &devices[index] : nullptr;
 }
@@ -1734,10 +1760,12 @@ void DeckUi::revealAudioOutputRow()
 void DeckUi::audioOutputUi(Draw& d)
 {
     using State = BluetoothPairing::State;
+    using Route = OutputVolume::Route;
     const auto& p = d.p();
     const auto state = bluetooth.state();
     const bool scanning = state == State::Searching;
     const bool busy = bluetooth.busy();
+    const auto route = audioRoute();
     const auto scanLabel = scanning ? "Scan…"
                        : state == State::Unavailable ? "Scan failed"
                        : "Scan";
@@ -1779,8 +1807,8 @@ void DeckUi::audioOutputUi(Draw& d)
             continue;
         const auto* device = audioDevice(row);
         const auto deviceState = device ? bluetooth.stateFor(*device) : State::Idle;
-        const bool active = row < bluetoothOutput ? output == row
-            : device && output == bluetoothOutput && bluetooth.isConnected(*device);
+        const bool active = player.outputReady() &&
+                            (device ? usesBluetoothOutput(*device) : route != Route::Bluetooth);
         const bool selected = sheetSelection == row;
         const bool focus = keypad && selected;
         const bool armed = device && device->id == armedBluetoothDevice;
@@ -1792,26 +1820,43 @@ void DeckUi::audioOutputUi(Draw& d)
         d.frame(box, d.vfd() ? 2 : 16, down ? p.raised : p.elevated,
                 focus || down ? p.accent : p.strong, focus ? 4 : 2);
         const float cy = y + box.h / 2;
-        if (row < bluetoothOutput || (device && device->paired)) {
+        if (!device || device->paired) {
             d.circle(124, cy, 12, active ? p.accent : p.muted);
             d.circle(124, cy, 9, down ? p.raised : p.elevated);
             if (active)
                 d.circle(124, cy, 5, p.accent);
         }
-        const auto label = device ? std::string_view(device->name)
-                         : row == 0 ? "Headphones" : "Speakers";
-        d.icon(outputIcons[std::min(row, bluetoothOutput)], {154, cy - 16, 32, 32}, active ? p.accent : p.dim, 32);
+        const auto label = device ? std::string_view(device->name) : "Built-in";
+        const auto icon = device ? "bluetooth" : route == Route::Headphone ? "headphones" : "speaker";
+        d.icon(icon, {154, cy - 16, 32, 32}, active ? p.accent : p.dim, 32);
         const float actionWidth = device && device->paired ? unpairWidth : 170.f;
         const auto failure = deviceState == State::Failed ? "Connection failed"
                            : deviceState == State::UnpairFailed ? "Unpair failed"
                            : std::string_view{};
         const float failureWidth = failure.empty() ? 0.f : even(d.textWidth(failure, Size::Sub, Face::Display)) + 16.f;
         const float labelRight = device ? actionRight - actionWidth - failureWidth - 16.f : rowRight - 26.f;
-        d.label(label, {202, y, labelRight - 202.f, box.h}, Size::Body,
+        constexpr float labelX = 202.f;
+        const auto codec = device && active ? outputVolume.bluetoothCodec(device->id) : std::string_view{};
+        const std::string suffix = codec.empty() ? std::string{} : "(" + std::string(codec) + ")";
+        const float suffixWidth = suffix.empty() ? 0.f : even(d.textWidth(suffix, Size::Sub, Face::Display) + 4);
+        const float labelWidth = std::max(0.f, labelRight - labelX - (suffixWidth > 0 ? suffixWidth + 8.f : 0.f));
+        d.label(label, {labelX, y, labelWidth, box.h}, Size::Body,
                 p.text, Face::Display, Align::Left, true, true);
+        if (suffixWidth > 0) {
+            const float textWidth = std::min(labelWidth, d.textWidth(label, Size::Body, Face::Display, true));
+            d.label(suffix, {labelX + textWidth + 8.f, y, suffixWidth, box.h}, Size::Sub, p.dim);
+        }
         if (!failure.empty())
             d.label(failure, {actionRight - actionWidth - failureWidth, y, failureWidth - 8.f, box.h},
                     Size::Sub, p.dim, Face::Display, Align::Right);
+        if (!device) {
+            const auto detail = state == State::Disconnecting ? "Switching…"
+                              : state == State::DisconnectFailed ? "Switch failed"
+                              : route == Route::Headphone ? "Headphone"
+                              : route == Route::Speaker ? "Speaker" : "";
+            d.label(detail, {actionRight - actionWidth, y, actionWidth, box.h},
+                    Size::Sub, p.dim, Face::Display, Align::Right);
+        }
         if (!busy)
             hit(box, Action::Option, row);
         if (deviceState == State::Pairing || deviceState == State::Unpairing) {
@@ -2792,14 +2837,14 @@ void DeckUi::openSheet(Sheet next)
     if (next == Sheet::Output) {
         sheetListLimit = 0;
         bluetooth.refreshPaired();
-        sheetSelection = output;
-        if (output == bluetoothOutput) {
+        sheetSelection = 0;
+        if (audioRoute() == OutputVolume::Route::Bluetooth) {
             const auto& devices = bluetooth.devices();
             const auto active = std::ranges::find_if(devices, [&](const auto& device) {
-                return bluetooth.isConnected(device);
+                return usesBluetoothOutput(device);
             });
             if (active != devices.end())
-                sheetSelection += static_cast<int>(active - devices.begin());
+                sheetSelection = firstBluetoothRow + static_cast<int>(active - devices.begin());
         }
         revealAudioOutputRow();
     } else if (next == Sheet::Order) {
@@ -2945,7 +2990,7 @@ void DeckUi::activate(Action action, int data)
             revealAudioOutputRow();
         if (armedBluetoothDevice == device->id) {
             armedBluetoothDevice.clear();
-            bluetooth.unpair(data - bluetoothOutput);
+            bluetooth.unpair(data - firstBluetoothRow);
         } else {
             armedBluetoothDevice = device->id;
         }
@@ -3101,11 +3146,11 @@ void DeckUi::activate(Action action, int data)
             if (data == audioHeaderSelection) {
                 if (bluetooth.state() != BluetoothPairing::State::Searching)
                     bluetooth.scan();
-            } else if (data < bluetoothOutput) {
-                output = data;
-            } else if (const auto* device = audioDevice(data);
-                       device && (output != bluetoothOutput || !bluetooth.isConnected(*device))) {
-                bluetooth.pair(data - bluetoothOutput);
+            } else if (data == 0) {
+                if (audioRoute() == OutputVolume::Route::Bluetooth)
+                    bluetooth.disconnectAudio();
+            } else if (const auto* device = audioDevice(data); device && !usesBluetoothOutput(*device)) {
+                bluetooth.pair(data - firstBluetoothRow);
             }
             break;
         }
@@ -4217,8 +4262,10 @@ WebConfigState::Bluetooth DeckUi::webBluetooth() const
     switch (bluetooth.state()) {
     case State::Searching: state.message = "Searching for audio devices…"; break;
     case State::Pairing: state.message = "Connecting…"; break;
+    case State::Disconnecting: state.message = "Switching audio output…"; break;
     case State::Unpairing: state.message = "Forgetting device…"; break;
     case State::Failed: state.message = "Could not connect to the Bluetooth device."; state.error = true; break;
+    case State::DisconnectFailed: state.message = "Could not switch to built-in audio."; state.error = true; break;
     case State::UnpairFailed: state.message = "Could not forget the Bluetooth device."; state.error = true; break;
     case State::Unavailable: state.message = "No powered Bluetooth adapter available."; state.error = true; break;
     case State::Ready:
@@ -4227,8 +4274,13 @@ WebConfigState::Bluetooth DeckUi::webBluetooth() const
         break;
     default: break;
     }
-    for (const auto& device : bluetooth.devices())
-        state.devices.push_back({device.id, device.name, device.paired, bluetooth.isConnected(device)});
+    for (const auto& device : bluetooth.devices()) {
+        const bool selected = usesBluetoothOutput(device);
+        const bool connected = selected || bluetooth.isConnected(device);
+        const bool active = player.outputReady() && selected;
+        const auto codec = active ? outputVolume.bluetoothCodec(device.id) : std::string_view{};
+        state.devices.push_back({device.id, device.name, device.paired, connected, std::string(codec), active});
+    }
     std::stable_partition(state.devices.begin(), state.devices.end(), [](const auto& device) { return device.paired; });
     if (!state.supported)
         state.message = "Bluetooth setup is unavailable.";
@@ -4257,7 +4309,7 @@ void DeckUi::applyWebBluetooth(WebConfigCommand::Type action, std::string_view t
     const auto index = static_cast<int>(device - devices.begin());
     if (action == Type::BluetoothForget)
         bluetooth.unpair(index);
-    else if (!bluetooth.isConnected(*device))
+    else if (!usesBluetoothOutput(*device))
         bluetooth.pair(index);
 }
 

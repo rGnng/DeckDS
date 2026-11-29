@@ -2,11 +2,13 @@
 
 #if defined(DECKDS_PULSE_VOLUME)
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_timer.h>
 #include <pulse/pulseaudio.h>
 
 #include <algorithm>
 #include <filesystem>
+#include <string>
 #include <utility>
 
 namespace {
@@ -17,15 +19,79 @@ bool queued(pa_operation* operation)
     pa_operation_unref(operation);
     return true;
 }
+
+OutputVolume::Route sinkRoute(const pa_sink_info& sink)
+{
+    using Route = OutputVolume::Route;
+    const std::string_view name = sink.name ? sink.name : "";
+    const auto* bus = sink.proplist ? pa_proplist_gets(sink.proplist, PA_PROP_DEVICE_BUS) : nullptr;
+    if ((bus && std::string_view(bus) == "bluetooth") || name.starts_with("bluez_output.") ||
+        name.starts_with("bluez_sink."))
+        return Route::Bluetooth;
+    // The nibOS headphone sink has an ALSA port named "[Out] Speaker".
+    if (name.starts_with("alsa_output.platform-sound-speakers.") ||
+        (sink.description && SDL_strcasecmp(sink.description, "Speakers") == 0))
+        return Route::Speaker;
+    if (name.starts_with("alsa_output.platform-sound.") ||
+        (sink.description && SDL_strcasecmp(sink.description, "Headphones") == 0))
+        return Route::Headphone;
+    if (const auto* port = sink.active_port) {
+        if (port->name && (SDL_strcasestr(port->name, "headphone") || SDL_strcasestr(port->name, "headset")))
+            return Route::Headphone;
+        if (port->name && SDL_strcasestr(port->name, "speaker"))
+            return Route::Speaker;
+    }
+    return Route::Unknown;
+}
+
+std::string sinkBluetoothCodec(const pa_sink_info& sink)
+{
+    if (!sink.proplist)
+        return {};
+    const char* codec = pa_proplist_gets(sink.proplist, "api.bluez5.codec");
+    if (!codec || !*codec)
+        codec = pa_proplist_gets(sink.proplist, PA_PROP_BLUETOOTH_CODEC);
+    if (!codec || !*codec)
+        return {};
+    if (SDL_strcasecmp(codec, "msbc") == 0)
+        return "mSBC";
+    std::string label(codec);
+    std::ranges::transform(label, label.begin(), [](char ch) {
+        return ch == '_' ? ' ' : static_cast<char>(SDL_toupper(ch));
+    });
+    if (label.starts_with("APTX"))
+        label.replace(0, 4, "aptX");
+    return label;
+}
+
+std::string sinkBluetoothAddress(const pa_sink_info& sink)
+{
+    const char* address = sink.proplist ? pa_proplist_gets(sink.proplist, "api.bluez5.address") : nullptr;
+    std::string_view value = address ? address : "";
+    if (value.empty() && sink.name) {
+        const std::string_view name = sink.name;
+        if (name.starts_with("bluez_output.") || name.starts_with("bluez_sink."))
+            value = name.substr(name.find('.') + 1, 17);
+    }
+    if (value.size() != 17)
+        return {};
+    std::string result(value);
+    std::ranges::transform(result, result.begin(), [](char ch) {
+        return ch == ':' ? '_' : static_cast<char>(SDL_toupper(ch));
+    });
+    return result;
+}
 }
 
 struct OutputVolume::Connection {
     pa_mainloop* loop = pa_mainloop_new();
     pa_context* context = loop ? pa_context_new(pa_mainloop_get_api(loop), "DeckDS volume") : nullptr;
     std::optional<Level> current;
+    Route route = Route::Unknown;
+    std::string codec, bluetoothAddress;
+    Sink output{{}, PA_INVALID_INDEX};
     std::optional<Level> pending, requested, submitted;
     pa_cvolume channels{};
-    std::uint32_t sink = PA_INVALID_INDEX;
     Uint64 requestDeadline = 0;
     int lastAudiblePercent = 50;
     bool subscribed = false, routingChanged = true, refresh = false, reading = false;
@@ -69,9 +135,9 @@ struct OutputVolume::Connection {
             auto volume = channels;
             pa_cvolume_scale(&volume, static_cast<pa_volume_t>(next->percent) * PA_VOLUME_NORM / 100);
             if (next->percent != previous.percent)
-                queued(pa_context_set_sink_volume_by_index(context, sink, &volume, written, this));
+                queued(pa_context_set_sink_volume_by_index(context, output.index, &volume, written, this));
             if (next->muted != previous.muted)
-                queued(pa_context_set_sink_mute_by_index(context, sink, next->muted, written, this));
+                queued(pa_context_set_sink_mute_by_index(context, output.index, next->muted, written, this));
             submitted = next;
             refresh = true;
         }
@@ -79,8 +145,8 @@ struct OutputVolume::Connection {
             reading = queued(pa_context_get_server_info(context, defaultSink, this));
             routingChanged = !reading;
             refresh = false;
-        } else if (refresh && !reading && sink != PA_INVALID_INDEX) {
-            reading = queued(pa_context_get_sink_info_by_index(context, sink, received, this));
+        } else if (refresh && !reading && output.index != PA_INVALID_INDEX) {
+            reading = queued(pa_context_get_sink_info_by_index(context, output.index, received, this));
             refresh = !reading;
         }
         if (requested && SDL_GetTicks() >= requestDeadline) {
@@ -95,7 +161,7 @@ struct OutputVolume::Connection {
         if ((event & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) == PA_SUBSCRIPTION_EVENT_SERVER ||
             (event & PA_SUBSCRIPTION_EVENT_TYPE_MASK) != PA_SUBSCRIPTION_EVENT_CHANGE || !self.current)
             self.routingChanged = true;
-        else if (index == self.sink)
+        else if (index == self.output.index)
             self.refresh = true;
     }
 
@@ -123,7 +189,7 @@ struct OutputVolume::Connection {
         }
         const auto raw = static_cast<std::uint64_t>(pa_cvolume_max(&info->volume));
         const int percent = std::min(100, static_cast<int>((raw * 100 + PA_VOLUME_NORM / 2) / PA_VOLUME_NORM));
-        if (self.sink != info->index) {
+        if (self.output.index != info->index) {
             self.lastAudiblePercent = 50;
             self.pending.reset();
             self.requested.reset();
@@ -131,7 +197,11 @@ struct OutputVolume::Connection {
         }
         if (percent > 0)
             self.lastAudiblePercent = percent;
-        self.sink = info->index;
+        self.output = {info->name ? info->name : "", info->index,
+                       static_cast<int>(info->sample_spec.rate), info->sample_spec.channels};
+        self.route = sinkRoute(*info);
+        self.codec = self.route == Route::Bluetooth ? sinkBluetoothCodec(*info) : std::string{};
+        self.bluetoothAddress = self.route == Route::Bluetooth ? sinkBluetoothAddress(*info) : std::string{};
         self.channels = info->volume;
         self.current = Level{percent, info->mute != 0};
         if (self.current == self.submitted)
@@ -183,6 +253,27 @@ std::optional<OutputVolume::Level> OutputVolume::level() const
     return std::nullopt;
 }
 
+const OutputVolume::Sink* OutputVolume::defaultOutput() const
+{
+    return connection && connection->current && !connection->output.name.empty() ? &connection->output : nullptr;
+}
+
+OutputVolume::Route OutputVolume::route() const
+{
+    return connection && connection->current ? connection->route : Route::Unknown;
+}
+
+bool OutputVolume::matchesBluetoothOutput(std::string_view deviceId) const
+{
+    return route() == Route::Bluetooth && !connection->bluetoothAddress.empty() &&
+           deviceId.ends_with(connection->bluetoothAddress);
+}
+
+std::string_view OutputVolume::bluetoothCodec(std::string_view deviceId) const
+{
+    return matchesBluetoothOutput(deviceId) ? std::string_view(connection->codec) : std::string_view{};
+}
+
 void OutputVolume::setPercent(int percent)
 {
     if (const auto current = level())
@@ -200,7 +291,11 @@ void OutputVolume::setMuted(bool mute)
 struct OutputVolume::Connection {};
 void OutputVolume::enable() {}
 void OutputVolume::update() {}
+const OutputVolume::Sink* OutputVolume::defaultOutput() const { return nullptr; }
 std::optional<OutputVolume::Level> OutputVolume::level() const { return std::nullopt; }
+OutputVolume::Route OutputVolume::route() const { return Route::Unknown; }
+bool OutputVolume::matchesBluetoothOutput(std::string_view) const { return false; }
+std::string_view OutputVolume::bluetoothCodec(std::string_view) const { return {}; }
 void OutputVolume::setPercent(int) {}
 void OutputVolume::setMuted(bool) {}
 #endif

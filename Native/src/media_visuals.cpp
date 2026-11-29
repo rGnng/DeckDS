@@ -36,7 +36,7 @@ class VisualCache {
 public:
     using Loader = Value (*)(const std::filesystem::path&, const VisualRequest&, std::stop_token);
     VisualCache(const char* folder, Loader load)
-        : directory(visualDirectory(folder)), worker([this, load](std::stop_token stop) { run(load, stop); }) {}
+        : worker([this, folder, load](std::stop_token stop) { run(visualDirectory(folder), load, stop); }) {}
 
     std::optional<Value> get(std::string_view key, std::string_view audioPath)
     {
@@ -96,7 +96,6 @@ public:
 private:
     struct Entry { std::optional<Value> result; uint64_t use; };
     struct ActiveRequest { std::string_view key; bool prefetch; std::stop_source stop; };
-    std::filesystem::path directory;
     std::mutex mutex;
     std::condition_variable_any ready;
     std::deque<VisualRequest> requests;
@@ -128,7 +127,7 @@ private:
         ready.notify_one();
     }
 
-    void run(Loader load, std::stop_token stop)
+    void run(const std::filesystem::path& directory, Loader load, std::stop_token stop)
     {
         while (!stop.stop_requested()) {
             VisualRequest request;
@@ -302,6 +301,29 @@ std::shared_ptr<SDL_Surface> loadCover(const std::filesystem::path& directory, c
     return squareArtwork(std::move(image), side);
 }
 
+std::filesystem::path loadRemoteCover(const std::filesystem::path& directory, const VisualRequest& request,
+                                      std::stop_token stop)
+{
+    if (directory.empty())
+        return {};
+    // AVRCP cover-art thumbnails use 200 × 200 JPEGs.
+    const auto path = directory / (request.key + ".remote-v1.jpg");
+    if (thumbnailCurrent(path, request.audioPath))
+        return path;
+    auto image = loadCover(directory, {request.key, 200}, request.audioPath, stop);
+    if (!image || stop.stop_requested())
+        return {};
+    const auto temporary = temporaryVisualPath(path);
+    std::error_code error;
+    if (IMG_SaveJPG(image.get(), temporary.string().c_str(), 85)) {
+        std::filesystem::rename(temporary, path, error);
+        if (!error)
+            return path;
+    }
+    std::filesystem::remove(temporary, error);
+    return {};
+}
+
 MediaWaveform loadWaveform(const std::filesystem::path& directory, const VisualRequest& request,
                            std::stop_token stop)
 {
@@ -447,4 +469,10 @@ std::optional<MediaWaveform> cachedWaveform(std::string_view key, std::string_vi
 void prefetchWaveforms(WaveformSource next, WaveformSource previous)
 {
     waveformCache().prefetch({next, previous});
+}
+
+std::optional<std::filesystem::path> cachedRemoteCover(std::string_view key, std::string_view path)
+{
+    static VisualCache<std::filesystem::path> covers("Artwork", loadRemoteCover);
+    return covers.get(key, path);
 }

@@ -37,6 +37,8 @@ using Cancellable = std::unique_ptr<GCancellable, decltype(&g_object_unref)>;
 constexpr auto adapterInterface = "org.bluez.Adapter1";
 constexpr auto deviceInterface = "org.bluez.Device1";
 constexpr auto objectManager = "org.freedesktop.DBus.ObjectManager";
+constexpr auto stereoSink = "0000110b-0000-1000-8000-00805f9b34fb";
+constexpr auto stereoSource = "0000110a-0000-1000-8000-00805f9b34fb";
 
 Variant call(GDBusConnection* bus, const char* path, const char* interface, const char* method,
              GCancellable* cancel, int timeout = 2500, GVariant* args = nullptr)
@@ -103,23 +105,65 @@ bool pairAudioDevice(GDBusConnection* bus, const char* device, GCancellable* can
     return paired;
 }
 
-bool connectAudioDevice(GDBusConnection* bus, const char* device, GCancellable* cancel)
-{
-    if (call(bus, device, deviceInterface, "Connect", cancel, 15000))
-        return true;
-    const auto reply = call(bus, device, "org.freedesktop.DBus.Properties", "Get", cancel, 2500,
-                            g_variant_new("(ss)", deviceInterface, "Connected"));
-    if (!reply || !g_variant_is_of_type(reply.get(), G_VARIANT_TYPE("(v)")))
-        return false;
-    const Variant value(g_variant_get_child_value(reply.get(), 0), g_variant_unref);
-    const Variant unboxed(g_variant_get_variant(value.get()), g_variant_unref);
-    return g_variant_is_of_type(unboxed.get(), G_VARIANT_TYPE_BOOLEAN) && g_variant_get_boolean(unboxed.get());
-}
-
 Variant managedObjects(GDBusConnection* bus, GCancellable* cancel)
 {
     const auto reply = call(bus, "/", objectManager, "GetManagedObjects", cancel);
     return {reply ? g_variant_get_child_value(reply.get(), 0) : nullptr, g_variant_unref};
+}
+
+Variant deviceProperty(GDBusConnection* bus, const char* device, const char* name, GCancellable* cancel)
+{
+    const auto reply = call(bus, device, "org.freedesktop.DBus.Properties", "Get", cancel, 2500,
+                            g_variant_new("(ss)", deviceInterface, name));
+    if (!reply || !g_variant_is_of_type(reply.get(), G_VARIANT_TYPE("(v)")))
+        return {nullptr, g_variant_unref};
+    const Variant value(g_variant_get_child_value(reply.get(), 0), g_variant_unref);
+    return {g_variant_get_variant(value.get()), g_variant_unref};
+}
+
+bool hasStereoTransport(GDBusConnection* bus, std::string_view device, GCancellable* cancel)
+{
+    const auto objects = managedObjects(bus, cancel);
+    if (!objects)
+        return false;
+    GVariantIter entries;
+    g_variant_iter_init(&entries, objects.get());
+    const char* path = nullptr;
+    GVariant* interfaces = nullptr;
+    while (g_variant_iter_next(&entries, "{&o@a{sa{sv}}}", &path, &interfaces)) {
+        const Variant values(interfaces, g_variant_unref);
+        const Variant transport(g_variant_lookup_value(values.get(), "org.bluez.MediaTransport1", G_VARIANT_TYPE_VARDICT),
+                                g_variant_unref);
+        const char* target = nullptr;
+        const char* uuid = nullptr;
+        if (transport && g_variant_lookup(transport.get(), "Device", "&o", &target) && device == target &&
+            g_variant_lookup(transport.get(), "UUID", "&s", &uuid) &&
+            (std::string_view(uuid) == stereoSink || std::string_view(uuid) == stereoSource))
+            return true;
+    }
+    return false;
+}
+
+bool connectAudioDevice(GDBusConnection* bus, const char* device, GCancellable* cancel)
+{
+    const auto profiles = deviceProperty(bus, device, "UUIDs", cancel);
+    if (profiles && g_variant_is_of_type(profiles.get(), G_VARIANT_TYPE_STRING_ARRAY)) {
+        GVariantIter values;
+        g_variant_iter_init(&values, profiles.get());
+        const char* uuid = nullptr;
+        while (g_variant_iter_next(&values, "&s", &uuid)) {
+            if (std::string_view(uuid) == stereoSink) {
+                // Music playback only needs the remote A2DP sink profile.
+                return call(bus, device, deviceInterface, "ConnectProfile", cancel, 15000,
+                            g_variant_new("(s)", stereoSink)) || hasStereoTransport(bus, device, cancel);
+            }
+        }
+    }
+    if (call(bus, device, deviceInterface, "Connect", cancel, 15000))
+        return true;
+    const auto connected = deviceProperty(bus, device, "Connected", cancel);
+    return connected && g_variant_is_of_type(connected.get(), G_VARIANT_TYPE_BOOLEAN) &&
+           g_variant_get_boolean(connected.get());
 }
 
 std::string poweredAdapter(GVariant* objects)
@@ -163,7 +207,7 @@ std::vector<BluetoothPairing::Device> audioDevices(GVariant* objects, const std:
         gboolean connected = false;
         g_variant_lookup(device.get(), "Connected", "b", &connected);
         gint16 rssi = 0;
-        if (!paired && (pairedOnly || !g_variant_lookup(device.get(), "RSSI", "n", &rssi)))
+        if (!paired && (pairedOnly || (!connected && !g_variant_lookup(device.get(), "RSSI", "n", &rssi))))
             continue;
 
         const char* icon = "";
@@ -178,12 +222,29 @@ std::vector<BluetoothPairing::Device> audioDevices(GVariant* objects, const std:
     std::ranges::sort(devices, {}, &BluetoothPairing::Device::name);
     return devices;
 }
+
+bool disconnectAudioDevices(GDBusConnection* bus, GCancellable* cancel, std::string_view keep = {})
+{
+    const auto objects = managedObjects(bus, cancel);
+    if (!objects)
+        return false;
+    const auto adapter = poweredAdapter(objects.get());
+    if (adapter.empty())
+        return true;
+    bool disconnected = true;
+    for (const auto& device : audioDevices(objects.get(), adapter)) {
+        if (device.connected && device.id != keep &&
+            !call(bus, device.id.c_str(), deviceInterface, "Disconnect", cancel, 2500))
+            disconnected = false;
+    }
+    return disconnected;
+}
 }
 #endif
 
 struct BluetoothPairing::Operation {
 #if defined(DECKDS_BLUEZ)
-    enum class Kind { ListPaired, Scan, Connect, Remove };
+    enum class Kind { ListPaired, Scan, Connect, Disconnect, Remove };
     struct Result {
         State state;
         bool paired = false;
@@ -216,6 +277,7 @@ struct BluetoothPairing::Operation {
             if (!bus) {
                 reply.set_value({kind == Kind::ListPaired ? State::Idle :
                                  kind == Kind::Connect ? State::Failed :
+                                 kind == Kind::Disconnect ? State::DisconnectFailed :
                                  kind == Kind::Remove ? State::UnpairFailed : State::Unavailable});
                 return;
             }
@@ -229,8 +291,20 @@ struct BluetoothPairing::Operation {
             if (kind == Kind::Connect) {
                 const char* path = target.id.c_str();
                 const bool paired = target.paired || pairAudioDevice(bus.get(), path, cancel.get());
+                if (paired) {
+                    // An explicitly selected audio device can reconnect without a pairing agent.
+                    call(bus.get(), path, "org.freedesktop.DBus.Properties", "Set", cancel.get(), 2500,
+                         g_variant_new("(ssv)", deviceInterface, "Trusted", g_variant_new_boolean(true)));
+                }
                 const bool connected = paired && connectAudioDevice(bus.get(), path, cancel.get());
-                reply.set_value({connected ? State::Connected : State::Failed, paired});
+                // nibOS prefers a connected Bluetooth sink over either built-in output.
+                const bool selected = connected && disconnectAudioDevices(bus.get(), cancel.get(), target.id);
+                reply.set_value({selected ? State::Connected : State::Failed, paired});
+                return;
+            }
+            if (kind == Kind::Disconnect) {
+                const bool disconnected = disconnectAudioDevices(bus.get(), cancel.get());
+                reply.set_value({disconnected ? State::Disconnected : State::DisconnectFailed});
                 return;
             }
 
@@ -367,9 +441,25 @@ void BluetoothPairing::unpair(int index)
 #endif
 }
 
+void BluetoothPairing::disconnectAudio()
+{
+    if (!supported() || busy())
+        return;
+    cancel();
+    pending = {};
+    status = State::Disconnecting;
+    if (demo) {
+        demoTime = .25;
+        return;
+    }
+#if defined(DECKDS_BLUEZ)
+    operation = std::make_unique<Operation>(Operation::Kind::Disconnect);
+#endif
+}
+
 void BluetoothPairing::cancel()
 {
-    if (status == State::Unpairing)
+    if (status == State::Unpairing || status == State::Disconnecting)
         return;
     operation.reset();
     status = State::Idle;
@@ -391,6 +481,8 @@ void BluetoothPairing::update(double dt)
                 status = State::Ready;
         } else if (status == State::Pairing && demoTime == 0) {
             status = State::Connected;
+        } else if (status == State::Disconnecting && demoTime == 0) {
+            status = State::Disconnected;
         } else if (status == State::Unpairing && demoTime == 0) {
             status = State::Removed;
         }
@@ -426,9 +518,17 @@ void BluetoothPairing::update(double dt)
 #endif
     }
     if (status == State::Connected) {
+        for (auto& device : found)
+            device.connected = device.id == pending.id;
         pending.paired = true;
+        pending.connected = true;
         mergeDevice(found, pending);
         connected = pending;
+    } else if (status == State::Disconnected) {
+        for (auto& device : found)
+            device.connected = false;
+        connected = {};
+        status = State::Idle;
     } else if (status == State::Removed) {
         std::erase_if(found, [&](const Device& device) { return device.id == pending.id; });
         if (connected.id == pending.id)

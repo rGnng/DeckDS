@@ -97,6 +97,7 @@ struct WaveformSource { std::string_view key, path; };
 std::vector<uint8_t> readEmbeddedArtwork(std::string_view path, size_t maxBytes, std::stop_token stop);
 std::optional<MediaWaveform> cachedWaveform(std::string_view key, std::string_view path);
 void prefetchWaveforms(WaveformSource next, WaveformSource previous);
+std::optional<std::filesystem::path> cachedRemoteCover(std::string_view key, std::string_view path);
 
 struct SDL_Surface;
 

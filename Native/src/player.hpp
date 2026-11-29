@@ -56,6 +56,7 @@ public:
     bool currentStarted = false;
     unsigned catalogRevision = 0;
     double seconds = 0;
+    void useBluetoothAudio(bool active) { bluetoothAudio = active; }
 
     void setMediaLibrary(MediaLibrary library);
     void refreshMediaLibrary(MediaLibrary library);
@@ -77,6 +78,9 @@ public:
     void seekSeconds(float delta);
     void adjustVolume(int delta);
     void useSystemVolume(bool active) { systemVolume = active; }
+    bool systemOutputChanged(const OutputVolume::Sink* sink) const;
+    void useSystemOutput(const OutputVolume::Sink* sink);
+    bool outputReady() const;
     void toggleStar(int index);
     void toggleShuffle();
     void chime(std::string_view cue);
@@ -96,11 +100,14 @@ private:
     std::vector<MediaFile> mediaFiles;
     std::unique_ptr<MediaPlayback> mediaPlayback;
     MediaPlayback::Snapshot currentMedia;
-    struct Tone { const SfxAsset* sound; int length, age; };
+    struct Tone { std::span<const float> samples; int age; };
     std::vector<Tone> tones;
     Uint64 lastDownNs = 0;
     int lastDownQueuedFrames = 0;
     bool audioUnavailable = false, speakerUnavailable = false, systemVolume = false;
+    bool bluetoothAudio = false;
+    bool useSystemRoute = false;
+    std::optional<OutputVolume::Sink> systemOutput;
     float musicGain() const;
     void rebuildMediaTracks();
     int queuedFrames(SDL_AudioStream* stream) const;

@@ -112,6 +112,8 @@ main.container { max-width: 960px; }
 .device-row + .device-row { border-top: 1px solid var(--bs-border-color); }
 .device-name { min-width: 0; overflow-wrap: anywhere; }
 .device-row .device-name > div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.device-label-with-codec { display: flex; gap: .3rem; }
+.device-label-with-codec .text-body-secondary { flex: 0 0 auto; }
 .device-actions { flex: 0 0 auto; margin-left: auto; display: flex; gap: .25rem; }
 .connectivity-dialog .device-list { height: min(15rem, 32vh); }
 .wifi-feedback { height: 2.5rem; overflow: auto; }

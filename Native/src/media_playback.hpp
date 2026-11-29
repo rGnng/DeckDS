@@ -1,5 +1,7 @@
 #pragma once
 
+#include "output_volume.hpp"
+
 #include <array>
 #include <memory>
 #include <span>
@@ -26,7 +28,7 @@ public:
 
     MediaPlayback();
     ~MediaPlayback();
-    void play(std::string_view file, double seconds, float gain);
+    void play(std::string_view file, double seconds, float gain, const OutputVolume::Sink* output = nullptr);
     void stop();
     void setGain(float gain);
     Snapshot snapshot() const;

@@ -236,13 +236,25 @@ function deviceButton(label, name, onClick) {
   return button;
 }
 
-function deviceRow(device, detail, actions) {
+function deviceRow(device, detail, actions, codec = "") {
   const row = document.createElement("li");
   row.className = "device-row";
   const name = document.createElement("div");
   name.className = "device-name small";
   const label = document.createElement("div");
-  label.textContent = label.title = device.name;
+  label.title = codec ? `${device.name} (${codec})` : device.name;
+  if (codec) {
+    label.className = "device-label-with-codec";
+    const text = document.createElement("span");
+    text.className = "text-truncate";
+    text.textContent = device.name;
+    const format = document.createElement("span");
+    format.className = "text-body-secondary";
+    format.textContent = `(${codec})`;
+    label.append(text, format);
+  } else {
+    label.textContent = device.name;
+  }
   const status = document.createElement("div");
   status.className = "text-body-secondary";
   status.textContent = detail;
@@ -267,7 +279,7 @@ function wifiRow(network) {
 
 function bluetoothRow(device) {
   const actions = [];
-  if (!device.connected) {
+  if (!device.active) {
     actions.push(deviceButton(device.paired ? "Connect" : "Pair", device.name,
       () => networkAction("bluetooth", "connect", device.id)));
   }
@@ -293,7 +305,8 @@ function bluetoothRow(device) {
     });
     actions.push(forget);
   }
-  return deviceRow(device, device.connected ? "Connected" : device.paired ? "Paired" : "Available", actions);
+  return deviceRow(device, device.connected ? "Connected" : device.paired ? "Paired" : "Available", actions,
+    device.active ? device.codec : "");
 }
 
 function clearForgetConfirmation() {

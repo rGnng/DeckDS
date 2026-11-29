@@ -18,6 +18,28 @@ std::mt19937& randomSource()
     static std::mt19937 engine(std::random_device{}());
     return engine;
 }
+
+std::span<const float> soundEffectSamples(size_t index)
+{
+    static std::array<std::vector<float>, std::size(sfxAssets)> effects;
+    auto& samples = effects[index];
+    if (!samples.empty())
+        return samples;
+    const auto& sound = sfxAssets[index];
+    const double ramp = std::log(sound.end / sound.start) / sound.duration;
+    samples.resize(static_cast<int>(sound.duration * sampleRate));
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const double elapsed = static_cast<double>(i) / sampleRate;
+        const double phase = std::abs(ramp) < 1.e-8 ? sound.start * elapsed
+            : sound.start * std::expm1(ramp * elapsed) / ramp;
+        const double amplitude = elapsed < .006 ? std::lerp(.0001, sound.gain, elapsed / .006)
+            : sound.gain * std::pow(.0001 / sound.gain, (elapsed - .006) / sound.duration);
+        const double wave = sound.triangle ? (2 / std::numbers::pi) * std::asin(std::sin(phase * tau))
+            : std::sin(phase * tau);
+        samples[i] = static_cast<float>(amplitude * wave);
+    }
+    return samples;
+}
 }
 
 Player::Player() = default;
@@ -147,7 +169,7 @@ bool Player::canPlayTrack(int index) const
 std::optional<int> Player::update()
 {
     std::optional<int> removedIndex;
-    if (playing && track()) {
+    if (playing && track() && (!useSystemRoute || systemOutput)) {
         if (!mediaPlayback)
             resetAudio();
         mediaPlayback->setGain(musicGain());
@@ -282,7 +304,8 @@ int Player::next()
 
 void Player::previous()
 {
-    if (history.empty()) {
+    constexpr double restartAfterSeconds = 3.0;
+    if (history.empty() || (track() && seconds >= restartAfterSeconds)) {
         seek(0);
         return;
     }
@@ -358,15 +381,35 @@ void Player::toggleShuffle()
 void Player::resetAudio(bool flushStream)
 {
     currentMedia = {};
-    if (playing && track()) {
+    if (playing && track() && (!useSystemRoute || systemOutput)) {
         if (!mediaPlayback)
             mediaPlayback = std::make_unique<MediaPlayback>();
-        mediaPlayback->play(track()->path, seconds, musicGain());
+        mediaPlayback->play(track()->path, seconds, musicGain(), systemOutput ? &*systemOutput : nullptr);
     } else if (mediaPlayback) {
         mediaPlayback->stop();
     }
     if (output && flushStream)
         SDL_ClearAudioStream(output);
+}
+
+bool Player::systemOutputChanged(const OutputVolume::Sink* sink) const
+{
+    return !useSystemRoute || (sink ? systemOutput != *sink : systemOutput.has_value());
+}
+
+void Player::useSystemOutput(const OutputVolume::Sink* sink)
+{
+    if (!systemOutputChanged(sink))
+        return;
+    useSystemRoute = true;
+    systemOutput = sink ? std::optional(*sink) : std::nullopt;
+    if (playing)
+        resetAudio(false);
+}
+
+bool Player::outputReady() const
+{
+    return !useSystemRoute || (systemOutput && (!playing || currentMedia.status == MediaPlayback::Status::Playing));
 }
 
 float Player::musicGain() const
@@ -405,10 +448,9 @@ void Player::chime(std::string_view cue)
         lastDownNs = nowNs;
         lastDownQueuedFrames = curQueued;
     }
-    for (const auto& tone : sfxAssets)
-        if (tone.cue == cue && tones.size() < 32)
-            tones.push_back({&tone, static_cast<int>(tone.duration * sampleRate),
-                             -static_cast<int>(tone.delay * sampleRate) - extraDelay});
+    for (size_t index = 0; index < std::size(sfxAssets) && tones.size() < 32; ++index)
+        if (const auto& tone = sfxAssets[index]; tone.cue == cue)
+            tones.push_back({soundEffectSamples(index), -static_cast<int>(tone.delay * sampleRate) - extraDelay});
     feedAudio();
 }
 
@@ -442,98 +484,60 @@ void Player::feedAudio()
     if (tones.empty())
         return;
     const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, sampleRate};
-    const bool separateSfx = sfxSpeaker && !tones.empty();
-    if (!sfxSpeaker && !output && !audioUnavailable) {
-        output = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-        audioUnavailable = !output;
-        if (output) {
-            SDL_ResumeAudioStreamDevice(output);
-        } else {
-            SDL_Log("Audio output unavailable: %s", SDL_GetError());
-        }
-    }
-    if (separateSfx && !speakerStream && !speakerUnavailable) {
+    auto*& stream = sfxSpeaker ? speakerStream : output;
+    auto& unavailable = sfxSpeaker ? speakerUnavailable : audioUnavailable;
+    const bool opening = !stream && !unavailable;
+    if (opening) {
         SDL_AudioDeviceID chosen = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
-        int count = 0;
-        if (SDL_AudioDeviceID* devs = SDL_GetAudioPlaybackDevices(&count)) {
-            for (int i = 0; i < count; ++i) {
-                if (const char* name = SDL_GetAudioDeviceName(devs[i])) {
-                    const std::string_view sv(name);
-                    if (sv.find("Speaker") != std::string_view::npos || sv.find("speaker") != std::string_view::npos) {
-                        chosen = devs[i];
+        if (sfxSpeaker) {
+            int count = 0;
+            if (SDL_AudioDeviceID* devices = SDL_GetAudioPlaybackDevices(&count)) {
+                for (int i = 0; i < count; ++i) {
+                    const char* name = SDL_GetAudioDeviceName(devices[i]);
+                    if (name && SDL_strcasestr(name, "speaker")) {
+                        chosen = devices[i];
                         break;
                     }
                 }
-            }
-            SDL_free(devs);
-        }
-        speakerStream = SDL_OpenAudioDeviceStream(chosen, &spec, nullptr, nullptr);
-        speakerUnavailable = !speakerStream;
-        if (speakerStream)
-            SDL_ResumeAudioStreamDevice(speakerStream);
-    }
-
-    constexpr int frames = 240;
-    constexpr int chunkBytes = frames * 2 * sizeof(float);
-    const float sfxGain = sfxVolume == 0 ? 0.45f : sfxVolume == 2 ? 1.75f : 1.0f;
-
-    auto renderToneFrame = [&]() -> float {
-        float fx = 0;
-        for (auto& tone : tones) {
-            const int index = tone.age++;
-            if (index < 0 || index >= tone.length)
-                continue;
-            const auto& sound = *tone.sound;
-            const double elapsed = index / static_cast<double>(sampleRate);
-            const double ramp = std::log(sound.end / sound.start) / sound.duration;
-            const double phase = std::abs(ramp) < 1.e-8 ? sound.start * elapsed
-                : sound.start * std::expm1(ramp * elapsed) / ramp;
-            const double amplitude = elapsed < .006 ? std::lerp(.0001, sound.gain, elapsed / .006)
-                : sound.gain * std::pow(.0001 / sound.gain, (elapsed - .006) / (sound.duration - .006));
-            const double wave = sound.triangle ? (2 / std::numbers::pi) * std::asin(std::sin(phase * tau))
-                : std::sin(phase * tau);
-            fx += static_cast<float>(amplitude * wave);
-        }
-        return fx * sfxGain;
-    };
-
-    if (sfxSpeaker) {
-        if (!speakerStream) {
-            tones.clear();
-        } else if (!tones.empty()) {
-            int sfxQueued = SDL_GetAudioStreamQueued(speakerStream);
-            while (sfxQueued >= 0 && sfxQueued < chunkBytes * 4 && !tones.empty()) {
-                std::array<float, frames * 2> fxData{};
-                for (int i = 0; i < frames; ++i) {
-                    const float fx = std::clamp(renderToneFrame(), -1.f, 1.f);
-                    fxData[i * 2] = fx;
-                    fxData[i * 2 + 1] = fx;
-                }
-                std::erase_if(tones, [](const Tone& tone) { return tone.age >= tone.length; });
-                if (!SDL_PutAudioStreamData(speakerStream, fxData.data(), chunkBytes))
-                    break;
-                sfxQueued += chunkBytes;
+                SDL_free(devices);
             }
         }
+        stream = SDL_OpenAudioDeviceStream(chosen, &spec, nullptr, nullptr);
+        unavailable = !stream;
+        if (!stream)
+            SDL_Log("Sound effects output unavailable: %s", SDL_GetError());
     }
-
-    if (!output) {
-        if (!sfxSpeaker)
-            tones.clear();
+    if (!stream) {
+        tones.clear();
         return;
     }
-    int queued = SDL_GetAudioStreamQueued(output);
-    while (!sfxSpeaker && !tones.empty() && queued >= 0 && queued < chunkBytes * 4) {
+    constexpr int frames = 240;
+    constexpr int chunkBytes = frames * 2 * sizeof(float);
+    // The built-in PipeWire quantum alone is longer than the former 20 ms queue.
+    const int targetBytes = chunkBytes * (bluetoothAudio && !sfxSpeaker ? 16 : 8);
+    const float sfxGain = sfxVolume == 0 ? 0.45f : sfxVolume == 2 ? 1.75f : 1.0f;
+    int queued = SDL_GetAudioStreamQueued(stream);
+    while (!tones.empty() && queued >= 0 && queued < targetBytes) {
         std::array<float, frames * 2> data{};
         for (int i = 0; i < frames; ++i) {
-            const float fx = std::clamp(renderToneFrame(), -1.f, 1.f);
-            data[i * 2] = fx;
-            data[i * 2 + 1] = fx;
+            float mixed = 0;
+            for (auto& tone : tones) {
+                const int index = tone.age++;
+                if (index >= 0 && index < static_cast<int>(tone.samples.size()))
+                    mixed += tone.samples[index];
+            }
+            data[i * 2] = data[i * 2 + 1] = std::clamp(mixed * sfxGain, -1.f, 1.f);
         }
-        std::erase_if(tones, [](const Tone& tone) { return tone.age >= tone.length; });
-        if (!SDL_PutAudioStreamData(output, data.data(), chunkBytes))
+        std::erase_if(tones, [](const Tone& tone) { return tone.age >= static_cast<int>(tone.samples.size()); });
+        if (!SDL_PutAudioStreamData(stream, data.data(), chunkBytes))
             break;
         queued += chunkBytes;
+    }
+    if (opening && !SDL_ResumeAudioStreamDevice(stream)) {
+        SDL_Log("Unable to start sound effects output: %s", SDL_GetError());
+        SDL_DestroyAudioStream(stream);
+        stream = nullptr;
+        unavailable = true;
     }
 }
 

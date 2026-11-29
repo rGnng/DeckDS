@@ -45,7 +45,12 @@ struct WebConfigState {
         std::optional<WifiConnection> accessPoint{};
     };
     struct Bluetooth {
-        struct Device { std::string id, name; bool paired, connected; };
+        struct Device {
+            std::string id, name;
+            bool paired, connected;
+            std::string codec{};
+            bool active = false;
+        };
         std::vector<Device> devices;
         std::string_view message;
         bool supported = false, busy = false, scanning = false, demo = false, error = false;

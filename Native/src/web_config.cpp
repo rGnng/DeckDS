@@ -211,7 +211,8 @@ void writeConnectivity(std::ostream& output, const WebConfigState& state)
            << ",\"devices\":";
     writeArray(output, bluetooth.devices, [&](const WebConfigState::Bluetooth::Device& device) {
         output << "{\"id\":" << jsonString(device.id) << ",\"name\":" << jsonString(device.name)
-               << ",\"paired\":" << device.paired << ",\"connected\":" << device.connected << '}';
+               << ",\"paired\":" << device.paired << ",\"connected\":" << device.connected
+               << ",\"codec\":" << jsonString(device.codec) << ",\"active\":" << device.active << '}';
     });
     output << "},\"libraryConfig\":{";
     const auto& library = state.libraryConfig;
@@ -470,7 +471,7 @@ struct WebConfig::Server {
         } else if (!wifi && (action == "connect" || action == "forget")) {
             const bool forget = action == "forget";
             const auto device = std::ranges::find(bluetoothDevices, body, &WebConfigState::Bluetooth::Device::id);
-            if (device == bluetoothDevices.end() || (forget ? !device->paired : device->connected))
+            if (device == bluetoothDevices.end() || (forget ? !device->paired : device->active))
                 return errorResponse(connection, 409, "This Bluetooth device is no longer available for that action.");
             WebConfigCommand command{forget ? Type::BluetoothForget : Type::BluetoothConnect};
             command.target = device->id;

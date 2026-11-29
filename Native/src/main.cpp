@@ -1,4 +1,5 @@
 #include "studio.hpp"
+#include "mpris.hpp"
 #include "wifi.hpp"
 
 #include <SDL3/SDL_main.h>
@@ -520,6 +521,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         app.enableHardwareVolume();
     }
     WebConfig web;
+    MprisPlayer mpris(app);
     WebWifiSetup webWifi;
     const auto preferences = previewPreferences();
     const auto otaFile = preferences.empty() ? std::filesystem::path{} : preferences / "ota-url";
@@ -802,9 +804,9 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                                             app.musicScan->mode == MusicScanMode::Full};
         return state;
     };
+    app.refreshBluetoothDevices();
     if (WebConfig::supported()) {
         if (web.start(preferences, webState())) {
-            app.refreshBluetoothDevices();
             SDL_Log("Web Config is listening on 0.0.0.0:8080");
         } else {
             SDL_Log("Web Config: %s", web.error().c_str());
@@ -1223,6 +1225,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             }
         }
         app.update(dt);
+        mpris.update(!libraryJob.valid());
         if (libraryReady && !settingsPath.empty() && now >= nextSettingsSave) {
             saveChangedSettings();
             nextSettingsSave = now + saveInterval;

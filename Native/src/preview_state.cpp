@@ -82,7 +82,8 @@ bool DeckUi::loadPreview(std::istream& settings, const MusicIdAliases& aliases)
             readRange(input, player.mute, 0, 1);
             readRange(input, player.shuffle, 0, 1);
             readRange(input, player.repeat, 0, 2);
-            readRange(input, output, 0, 2);
+            int legacyOutput = 0;
+            input >> legacyOutput;
             readRange(input, player.sfx, 0, 1);
             readRange(input, player.sfxVolume, 0, 2);
             readRange(input, player.sfxSpeaker, 0, 1);
@@ -120,9 +121,6 @@ bool DeckUi::loadPreview(std::istream& settings, const MusicIdAliases& aliases)
         }
     }
 
-    // A saved Bluetooth route needs a connection before becoming active again.
-    if (output == 2 && bluetooth.connectedDevice().empty())
-        output = 0;
     setTab(static_cast<int>(savedTab));
     settleTab();
     return true;
@@ -144,7 +142,7 @@ void DeckUi::savePreview(std::ostream& settings) const
         settings << "sort " << index << ' ' << static_cast<int>(field) << ' ' << direction << '\n';
     }
     settings << "audio " << player.volume << ' ' << lastNonZeroVolume << ' ' << player.mute << ' ' << player.shuffle
-             << ' ' << player.repeat << ' ' << output << ' ' << player.sfx << ' ' << player.sfxVolume
+             << ' ' << player.repeat << ' ' << (bluetoothConnected() ? 2 : 0) << ' ' << player.sfx << ' ' << player.sfxVolume
              << ' ' << player.sfxSpeaker << '\n';
     const auto activeBluetooth = bluetooth.demoDevice();
     if (!activeBluetooth.empty())

@@ -164,7 +164,8 @@ private:
     BluetoothPairing bluetooth;
     ScreenBacklight screenBacklight;
     OutputVolume outputVolume;
-    int brightness = 6, output = 0, lastNonZeroVolume = 76;
+    bool usingBluetoothOutput = false;
+    int brightness = 6, lastNonZeroVolume = 76;
     int brightnessStep() const;
     bool setBrightness(int step);
     bool pocket = true, albumsInGrid = true;
@@ -246,6 +247,8 @@ private:
     void keypadUi(Draw& d);
     void overlay(Draw& d);
     void audioOutputUi(Draw& d);
+    OutputVolume::Route audioRoute() const;
+    bool usesBluetoothOutput(const BluetoothPairing::Device& device) const;
     int audioOutputRows() const;
     const BluetoothPairing::Device* audioDevice(int row) const;
     void revealAudioOutputRow();
