@@ -74,6 +74,9 @@ constexpr float listSubtitleHeight = 36.f;
 constexpr float firstSettingsRowHeight = 152.f;
 constexpr float settingsRowHeight = 136.f;
 constexpr float settingsRowGap = 14.f;
+constexpr float carVolumeLeft = 307.f;
+constexpr float carVolumeWidth = 400.f;
+constexpr int firstCarAudioRow = 3;
 constexpr float sheetOptionPitch = 92.f;
 constexpr float audioOutputListHeight = 5 * sheetOptionPitch;
 constexpr float trailingGlyphPadding = 12.f;
@@ -526,7 +529,9 @@ void DeckUi::upper(Draw& d, SDL_Texture* fadeLayer)
         constexpr Uint64 rotationMs = 1200;
         syncPhase = static_cast<float>(SDL_GetTicks() % rotationMs) / rotationMs;
     }
-    drawTopChrome(d, player, title, clockString(), batteryPercent, batteryCharging, wifiConnected, bluetoothConnected(),
+    const auto connection = carPlayConnected ? TopConnection::CarPlay :
+                            wifiConnected ? TopConnection::WiFi : TopConnection::Offline;
+    drawTopChrome(d, player, title, clockString(), batteryPercent, batteryCharging, connection, bluetoothConnected(),
                   syncPhase, std::min(1.f, deckProgressTransition), stageCentering);
     if (!screenBacklight.available())
         d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
@@ -1894,6 +1899,44 @@ void DeckUi::overlay(Draw& d)
     const auto& p = d.p();
     hits.erase(std::remove_if(hits.begin(), hits.end(), [](const Hit& h) { return h.box.y >= 76; }), hits.end());
 
+    if (sheet == Sheet::Car) {
+        hits.clear();
+        d.rect(fullPanel, p.bg);
+        d.frame({16, 16, 992, 88}, d.vfd() ? 2 : 16, p.card, p.strong);
+        button(d, {30, 26, 68, 68}, Action::Back, 0, "back", {}, false, false, 32, p.elevated);
+        d.label("Car", {114, 16, 420, 88}, Size::Title, p.text, Face::Display, Align::Left, true);
+        button(d, {742, 26, 252, 68}, Action::CarPlay, 2, "carplay", "CarPlay",
+               sheetSelection == 2, false, 32, p.elevated, p.text, 0);
+
+        d.frame({16, 120, 992, 98}, d.vfd() ? 2 : 16, p.card, p.strong);
+        d.label("Audio output", {40, 120, 240, 98}, Size::Body, p.text, Face::Display, Align::Left, true);
+        button(d, {296, 134, 324, 70}, Action::CarAudio, 0, "speaker", "Speaker",
+               sheetSelection == 0, carPlaySpeaker, 32, p.elevated, std::nullopt, 0, 14, false, Size::Body);
+        button(d, {636, 134, 348, 70}, Action::CarAudio, 1, {}, "System Default",
+               sheetSelection == 1, !carPlaySpeaker, 32, p.elevated, std::nullopt, 0, 14, false, Size::Body);
+        constexpr std::array<std::string_view, 4> labels{"Media", "Navigation", "Siri", "Phone calls"};
+        for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
+            const float y = 232.f + 116.f * i;
+            const bool enabled = carPlayAudioEnabled[i];
+            const bool focused = sheetSelection == firstCarAudioRow + i;
+            d.frame({16, y, 992, 104}, d.vfd() ? 2 : 16, p.card, focused ? p.accent : p.strong);
+            d.label(labels[i], {40, y, 244, 104}, Size::Body, p.text, Face::Display, Align::Left, true);
+            const auto volumeInk = enabled ? p.accent : p.dim;
+            const float thumb = carVolumeLeft + even(carVolumeWidth * carPlayVolume[i] / 100.f);
+            d.round({carVolumeLeft, y + 46, carVolumeWidth, 12}, 6, p.strong);
+            if (thumb > carVolumeLeft)
+                d.round({carVolumeLeft, y + 46, thumb - carVolumeLeft, 12}, 6, volumeInk);
+            d.frame({thumb - 14, y + 36, 28, 32}, d.vfd() ? 2 : 9, volumeInk, p.card);
+            hit({carVolumeLeft - 18, y + 14, carVolumeWidth + 36, 76}, Action::CarAudioVolume, i);
+            d.label(std::to_string(carPlayVolume[i]) + "%", {733, y, 104, 104},
+                    Size::Sub, p.text, Face::Mono, Align::Center, true);
+            button(d, {848, y + 16, 136, 72}, Action::CarAudioToggle, i, {}, enabled ? "On" : "Off",
+                   false, enabled, 32, p.elevated, std::nullopt, 0, 14, false, Size::Body);
+        }
+        d.label("Off requests iPhone audio the next time CarPlay connects", {40, 700, 948, 50}, Size::Sub, p.dim);
+        return;
+    }
+
     if (sheet == Sheet::MissingFiles) {
         hits.clear();
         d.rect(fullPanel, color(0x08090c, 214));
@@ -1922,6 +1965,9 @@ void DeckUi::overlay(Draw& d)
         const std::string_view settingsHeading = "Deck Settings";
         const auto titleW = d.textWidth(settingsHeading, Size::Title, Face::Display, true);
         d.label(settingsHeading, {114, 92, titleW + 8, 88}, Size::Title, p.text, Face::Display, Align::Left, true);
+        if (carPlayEnabled)
+            button(d, {802, 102, 192, 68}, Action::CarSettings, 0, "carplay", "Car",
+                   false, false, 32, p.elevated, p.text, 0);
 
         settingsBox = {12, 192, 924, 560};
         settingsLimit = std::max(0.f, 4.f + settingsContentHeight() + 16.f - settingsBox.h);
@@ -2902,6 +2948,21 @@ void DeckUi::openSheet(Sheet next)
     }
 }
 
+void DeckUi::showCarSettings(bool fromCarPlay)
+{
+    if (input != Input::None)
+        closeInput(false);
+    openSheet(Sheet::Car);
+    carSettingsFromCarPlay = fromCarPlay;
+    sheetSelection = carPlaySpeaker ? 0 : 1;
+}
+
+void DeckUi::closeCarSettings()
+{
+    if (sheet == Sheet::Car)
+        openSheet(Sheet::None);
+}
+
 void DeckUi::openInput(Input field)
 {
     if (field == Input::Search)
@@ -2951,6 +3012,11 @@ void DeckUi::back()
         answerMissingFiles(false);
     } else if (input != Input::None) {
         closeInput(false);
+    } else if (sheet == Sheet::Car) {
+        if (carSettingsFromCarPlay)
+            carPlayResumeRequested = true;
+        else
+            openSheet(Sheet::Settings);
     } else if (sheet == Sheet::Info || (sheet == Sheet::Playlist && contextTrack >= 0)) {
         openSheet(Sheet::Track);
     } else if (sheet != Sheet::None) {
@@ -2996,6 +3062,17 @@ void DeckUi::activate(Action action, int data)
     switch (action) {
     case Action::Tab: setTab(data); return;
     case Action::Settings: openSheet(Sheet::Settings); break;
+    case Action::CarSettings: showCarSettings(false); break;
+    case Action::CarAudio:
+        carPlaySpeaker = data == 0;
+        sheetSelection = data;
+        break;
+    case Action::CarAudioToggle:
+        carPlayAudioEnabled[data] = !carPlayAudioEnabled[data];
+        sheetSelection = firstCarAudioRow + data;
+        break;
+    case Action::CarAudioVolume: break;
+    case Action::CarPlay: carPlayResumeRequested = true; break;
     case Action::Context: openContext(data); break;
     case Action::Previous: {
         if (tab == Tab::Queue)
@@ -3370,6 +3447,8 @@ void DeckUi::pointer(float x, float y, int phase)
                     tabTime = 0;
                 }
                 player.chime("deck", false);
+            } else if (match->action == Action::CarAudioVolume) {
+                scrubCarVolume(match->data, x);
             } else if (match->action == Action::Scrub || match->action == Action::Volume || match->action == Action::Brightness) {
                 scrubPosition(match->action, x);
             } else if (match->action == Action::Rail) {
@@ -3430,7 +3509,9 @@ void DeckUi::pointer(float x, float y, int phase)
         }
 
         const bool dragFromToolbar = scrollToolbar && listPointer && (dragging || pointerStartY < listBox.y);
-        if (pressed && (pressed->action == Action::Volume || pressed->action == Action::Scrub || pressed->action == Action::Brightness)) {
+        if (pressed && pressed->action == Action::CarAudioVolume) {
+            scrubCarVolume(pressed->data, x);
+        } else if (pressed && (pressed->action == Action::Volume || pressed->action == Action::Scrub || pressed->action == Action::Brightness)) {
             scrubPosition(pressed->action, x);
         } else if (pressed && pressed->action == Action::Rail) {
             scrubRail(y);
@@ -3490,7 +3571,7 @@ void DeckUi::pointer(float x, float y, int phase)
     if (!dragging && !held && inside(item.box, x, y) &&
         item.action != Action::Scrub && item.action != Action::Volume &&
         item.action != Action::Rail && item.action != Action::SettingsRail && item.action != Action::OutputRail &&
-        item.action != Action::Brightness) {
+        item.action != Action::Brightness && item.action != Action::CarAudioVolume) {
         if (item.action == Action::Tab && (item.data < 0 || item.data >= 6))
             return;
         const bool isStarOption = item.action == Action::Option &&
@@ -3704,8 +3785,37 @@ void DeckUi::libraryKey(SDL_Keycode value)
     keepSelectedVisible();
 }
 
+void DeckUi::scrubCarVolume(int channel, float x)
+{
+    sheetSelection = firstCarAudioRow + channel;
+    carPlayVolume[channel] = std::clamp(static_cast<int>(std::lround((x - carVolumeLeft) * 100.f / carVolumeWidth)), 0, 100);
+}
+
 void DeckUi::sheetKey(SDL_Keycode value)
 {
+    if (sheet == Sheet::Car) {
+        const bool onAudioOutput = sheetSelection < 2;
+        if (value == SDLK_UP) {
+            if (onAudioOutput) sheetSelection = 2;
+            else if (sheetSelection == firstCarAudioRow) sheetSelection = carPlaySpeaker ? 0 : 1;
+            else if (sheetSelection > firstCarAudioRow) --sheetSelection;
+        } else if (value == SDLK_DOWN) {
+            if (sheetSelection == 2) sheetSelection = carPlaySpeaker ? 0 : 1;
+            else if (onAudioOutput) sheetSelection = firstCarAudioRow;
+            else if (sheetSelection < firstCarAudioRow + static_cast<int>(carPlayVolume.size()) - 1) ++sheetSelection;
+        } else if (value == SDLK_LEFT || value == SDLK_RIGHT) {
+            if (onAudioOutput) sheetSelection = value == SDLK_LEFT ? 0 : 1;
+            else if (sheetSelection >= firstCarAudioRow) {
+                auto& volume = carPlayVolume[sheetSelection - firstCarAudioRow];
+                volume = std::clamp(volume + (value == SDLK_LEFT ? -5 : 5), 0, 100);
+            }
+        } else if (confirm(value)) {
+            if (onAudioOutput) activate(Action::CarAudio, sheetSelection);
+            else if (sheetSelection == 2) activate(Action::CarPlay, 2);
+            else activate(Action::CarAudioToggle, sheetSelection - firstCarAudioRow);
+        }
+        return;
+    }
     if (sheet == Sheet::Info) {
         if (value == SDLK_UP || value == SDLK_DOWN) {
             const float next = std::clamp(sheetListScroll + (value == SDLK_UP ? -140.f : 140.f), 0.f, sheetListLimit);

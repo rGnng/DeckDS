@@ -11,8 +11,9 @@ struct Meter {
 };
 
 void drawStage(Draw& draw, const Player& player, const Meter& meter, int stage, float stageCentering);
+enum class TopConnection { Offline, WiFi, CarPlay };
 void drawTopChrome(Draw& draw, const Player& player, float dockTitle, std::string_view clockText,
-                   int batteryPercent, bool batteryCharging, bool wifiConnected, bool bluetoothConnected,
+                   int batteryPercent, bool batteryCharging, TopConnection connection, bool bluetoothConnected,
                    std::optional<float> syncPhase, float progressSlide, float stageCentering);
 void drawWaveform(Draw& draw, const Player& player, const std::optional<MediaWaveform>& decoded,
                   Rect area, float reveal, float loadReveal);

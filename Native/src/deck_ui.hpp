@@ -30,6 +30,12 @@ public:
     int batteryPercent = 100;
     bool batteryCharging = false;
     bool wifiConnected = false;
+    bool carPlayConnected = false;
+    bool carPlayEnabled = false;
+    bool carPlaySpeaker = true;
+    std::array<bool, 4> carPlayAudioEnabled{true, true, true, false};
+    std::array<int, 4> carPlayVolume{95, 95, 95, 95};
+    bool carPlayResumeRequested = false;
     std::string mediaStatus;
     std::optional<MusicScan> musicScan;
     std::optional<MusicScanMode> musicRescanRequested;
@@ -49,6 +55,7 @@ public:
     std::string_view sleepMessage() const;
     float backlight() const;
     void enableHardwareBacklight() { screenBacklight.enable(); }
+    void restoreHardwareBacklight() { screenBacklight.restore(); }
     void refreshHardwareBacklight() { screenBacklight.refresh(); }
     void enableHardwareVolume() { outputVolume.enable(); }
     void update(double dt);
@@ -60,6 +67,9 @@ public:
     void pointer(float x, float y, int phase);
     void wheel(float y);
     void cancelInput();
+    void showCarSettings(bool fromCarPlay);
+    void closeCarSettings();
+    bool carSettingsOpenedFromCarPlay() const { return sheet == Sheet::Car && carSettingsFromCarPlay; }
     bool loadPreview(std::istream& settings, const MusicIdAliases& aliases = {});
     void savePreview(std::ostream& settings) const;
     void useMediaLibrary(MediaLibrary library);
@@ -87,9 +97,9 @@ private:
         None, Tab, Settings, Context, Scrub, Previous, Play, Next, Star, Volume, Mute, Output,
         Stage, Shuffle, Repeat, Album, ClearSearch, Search, Grid, Order, NewPlaylist, CreatePlaylist,
         ListPlay, ListShuffle, Row, RowMenu, PlayNext, Back, Rail, SettingsRail, OutputRail, Option, Key,
-        DetailQueue, Brightness, BluetoothUnpair
+        DetailQueue, Brightness, BluetoothUnpair, CarSettings, CarAudio, CarAudioToggle, CarAudioVolume, CarPlay
     };
-    enum class Sheet { None, Settings, Track, Info, Order, Output, Playlist, MissingFiles };
+    enum class Sheet { None, Settings, Track, Info, Order, Output, Playlist, MissingFiles, Car };
     enum class Input { None, Search, Playlist };
     enum class QueuePart { None, Played, Current, UpNext, EmptyUpNext };
     enum class SortField { Added, Name, Year, Artist, Album, AlbumCount, SongCount };
@@ -183,6 +193,7 @@ private:
     std::array<bool, 6> sortDirections{false, false, true, false, false, false};
 
     Sheet sheet = Sheet::None;
+    bool carSettingsFromCarPlay = false;
     Sheet sheetBeforeMissingFiles = Sheet::None;
     size_t missingFileCount = 0;
     uint64_t missingReview = 0;
@@ -286,6 +297,7 @@ private:
     void scrubSettingsRail(float y);
     void scrubOutputRail(float y);
     void scrubPosition(Action action, float x);
+    void scrubCarVolume(int channel, float x);
     OutputVolume::Level volumeState() const;
     void setVolume(int value);
     void adjustVolume(int delta);

@@ -340,7 +340,7 @@ void drawStage(Draw& d, const Player& player, const Meter& meter, int stage, flo
 }
 
 void drawTopChrome(Draw& d, const Player& player, float dockTitle, std::string_view clockText,
-                   int batteryPercent, bool batteryCharging, bool wifiConnected, bool bluetoothConnected,
+                   int batteryPercent, bool batteryCharging, TopConnection connection, bool bluetoothConnected,
                    std::optional<float> syncPhase, float progressSlide, float stageCentering)
 {
     const auto& p = d.p();
@@ -361,8 +361,8 @@ void drawTopChrome(Draw& d, const Player& player, float dockTitle, std::string_v
     const float clockW = std::max(68.f, statusWidth(clockText));
     const float clockX = 1000.f - clockW;
     const float batX = clockX - gap - iconDim;
-    const float wifiX = batX - gap - iconDim;
-    const float bluetoothX = wifiX - gap - iconDim;
+    const float connectionX = batX - gap - iconDim;
+    const float bluetoothX = connectionX - gap - iconDim;
     const float syncX = bluetoothX - gap - iconDim;
     const float rightIcons = syncPhase ? syncX : bluetoothX;
     const float starX = rightIcons - gap - iconDim;
@@ -378,8 +378,10 @@ void drawTopChrome(Draw& d, const Player& player, float dockTitle, std::string_v
     if (syncPhase)
         d.icon("arrow-repeat", {syncX, iconY, iconDim, iconDim}, p.dim, 0, *syncPhase * 360.f);
     d.icon("bluetooth", {bluetoothX, iconY, iconDim, iconDim}, bluetoothConnected ? p.dim : alpha(p.dim, .32f), 0);
-    d.icon(wifiConnected ? "wifi" : "wifi-off", {wifiX, iconY, iconDim, iconDim},
-           wifiConnected ? p.dim : p.muted, 0);
+    const char* connectionIcon = connection == TopConnection::CarPlay ? "carplay-fill" :
+                                 connection == TopConnection::WiFi ? "wifi" : "wifi-off";
+    d.icon(connectionIcon, {connectionX, iconY, iconDim, iconDim},
+           connection == TopConnection::Offline ? p.muted : p.dim, 0);
     const Rect battery{batX, iconY, iconDim, iconDim};
     d.icon(batteryCharging ? "battery-charging" : "battery", battery, p.dim, 0);
     if (!batteryCharging) {

@@ -3,6 +3,10 @@
 #include "startup.hpp"
 #include "wifi.hpp"
 
+#ifdef DECKDS_CARPLAY
+#include "panel.hpp"
+#endif
+
 #include <SDL3/SDL_main.h>
 #include <SDL3_image/SDL_image.h>
 
@@ -20,6 +24,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <tuple>
 #include <vector>
 
 #if defined(__APPLE__) || defined(__linux__)
@@ -182,6 +187,9 @@ public:
 
     ~Window()
     {
+#ifdef DECKDS_CARPLAY
+        carPlay.reset();
+#endif
         draw.reset();
         for (auto* texture : {top, bottom, fade})
             if (texture) SDL_DestroyTexture(texture);
@@ -215,6 +223,73 @@ public:
                SDL_RenderClear(renderer) && SDL_RenderPresent(renderer);
     }
 
+#ifdef DECKDS_CARPLAY
+    bool showingCarPlay = false;
+    std::unique_ptr<carplayds::Panel> carPlay;
+    std::array<int, 2> carPlayStick{};
+
+    void toggleCarPlay(DeckUi& ui)
+    {
+        ui.cancelInput();
+        pointerDown = false;
+        carPlayStick = {};
+        if (showingCarPlay)
+            carPlay->hide();
+        else {
+            ui.closeCarSettings();
+            carPlay->show();
+        }
+        showingCarPlay = !showingCarPlay;
+        SDL_Log("Lower panel: %s", showingCarPlay ? "CarPlay" : "DeckDS");
+    }
+
+    void carPlayTouch(carplayds::Panel::Touch action, float x, float y)
+    {
+        if (lower.w > 0 && lower.h > 0)
+            carPlay->touch(action, (x - lower.x) * 1024 / lower.w, (y - lower.y) * 768 / lower.h);
+    }
+
+    void carPlayKey(SDL_Keycode key)
+    {
+        using Key = carplayds::Panel::Key;
+        switch (key) {
+        case SDLK_UP: carPlay->press(Key::PreviousItem); break;
+        case SDLK_DOWN: carPlay->press(Key::NextItem); break;
+        case SDLK_LEFT: carPlay->press(Key::Left); break;
+        case SDLK_RIGHT: carPlay->press(Key::Right); break;
+        case SDLK_RETURN:
+        case SDLK_KP_ENTER: carPlay->press(Key::Select); break;
+        case SDLK_B:
+        case SDLK_BACKSPACE:
+        case SDLK_ESCAPE: carPlay->press(Key::Back); break;
+        case SDLK_X:
+        case SDLK_HOME: carPlay->press(Key::Home); break;
+        case SDLK_Y: carPlay->press(Key::Siri); break;
+        case SDLK_SPACE: carPlay->press(Key::PlayPause); break;
+        case SDLK_Q: carPlay->press(Key::Previous); break;
+        case SDLK_E: carPlay->press(Key::Next); break;
+        default: break;
+        }
+    }
+
+    void carPlayAxis(Uint8 axis, Sint16 value)
+    {
+        using Key = carplayds::Panel::Key;
+        const bool horizontal = axis == SDL_GAMEPAD_AXIS_LEFTX;
+        if (!horizontal && axis != SDL_GAMEPAD_AXIS_LEFTY)
+            return;
+        auto& previous = carPlayStick[horizontal ? 0 : 1];
+        const int direction = value < -18000 ? -1 : value > 18000 ? 1 : 0;
+        if (direction != 0 && direction != previous) {
+            carPlay->press(horizontal ? (direction < 0 ? Key::Left : Key::Right)
+                                      : (direction < 0 ? Key::Up : Key::Down));
+            previous = direction;
+        } else if (std::abs(static_cast<int>(value)) < 10000) {
+            previous = 0;
+        }
+    }
+#endif
+
     bool render(DeckUi& ui)
     {
         int width = 0, height = 0, pixelWidth = 0, pixelHeight = 0;
@@ -232,7 +307,18 @@ public:
         if (bottom) {
             SDL_SetRenderTarget(renderer, bottom);
             SDL_SetRenderScale(renderer, 1.f, 1.f);
-            ui.lower(*draw);
+#ifdef DECKDS_CARPLAY
+            if (showingCarPlay && !ui.displaysOff()) {
+                draw->theme = Theme::Obsidian;
+                draw->clear(color(0x08090c));
+                if (!carPlay->render(renderer, {0, 0, 1024, 768})) {
+                    draw->label("CarPlay", {0, 282, 1024, 62}, Size::Title, draw->p().text, Face::Display, Align::Center);
+                    draw->label(carPlay->status(), {0, 352, 1024, 58}, Size::Body, draw->p().dim,
+                                Face::Display, Align::Center);
+                }
+            } else
+#endif
+                ui.lower(*draw);
         }
         SDL_SetRenderTarget(renderer, nullptr);
         SDL_SetRenderScale(renderer, pixelRatio, static_cast<float>(pixelHeight) / height);
@@ -469,14 +555,17 @@ bool savePreviewSettings(const std::filesystem::path& path, std::string_view set
 {
     auto temporary = path;
     temporary += "." + std::to_string(SDL_rand_bits()) + ".tmp";
+    std::ofstream output(temporary, std::ios::binary);
+    output.write(settings.data(), static_cast<std::streamsize>(settings.size()));
+    output.close();
     std::error_code error;
-    if (SDL_SaveFile(temporary.string().c_str(), settings.data(), settings.size())) {
+    if (output) {
         std::filesystem::rename(temporary, path, error);
         if (!error)
             return true;
         SDL_Log("Cannot replace preview settings: %s", error.message().c_str());
     } else {
-        SDL_Log("Cannot write preview settings: %s", SDL_GetError());
+        SDL_Log("Cannot write preview settings: %s", path.string().c_str());
     }
     std::filesystem::remove(temporary, error);
     return false;
@@ -518,7 +607,7 @@ struct LibraryConfigResult {
 };
 
 int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
-        std::filesystem::path musicPath, bool showStartup)
+        std::filesystem::path musicPath, bool showStartup, [[maybe_unused]] bool carPlayPreview)
 {
     const char* base = SDL_GetBasePath();
     if (!base) {
@@ -948,6 +1037,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
 
     bool running = true, enteringText = false;
     bool triggerLeft = false, triggerRight = false;
+    bool restoreBacklight = nibosShortcuts;
+    constexpr Uint64 activeFrameNs = 15'500'000ULL;
     Uint64 tick = SDL_GetTicksNS();
     Uint64 nextBatteryPoll = 0;
     Uint64 nextBrightnessPoll = 0;
@@ -960,9 +1051,77 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     int batteryPercent = -1;
     SDL_PowerState powerState = SDL_POWERSTATE_UNKNOWN;
     std::optional<WebDebugState::ControllerEvent> lastControllerEvent;
+#ifdef DECKDS_CARPLAY
+    Window* const carPlayWindow = nibosShortcuts || carPlayPreview ? windows.back().get() : nullptr;
+    const auto carPlayVisible = [carPlayWindow] { return carPlayWindow && carPlayWindow->showingCarPlay; };
+    const auto carAudioFile = preferences.empty() ? std::filesystem::path{} : preferences / "car-audio.conf";
+    bool carVolumesLoaded = false;
+    const auto configureCarAudio = [&] {
+        if (nibosShortcuts)
+            carPlayWindow->carPlay->configureAudio(app.carPlaySpeaker, app.carPlayAudioEnabled,
+                carVolumesLoaded ? std::optional(app.carPlayVolume) : std::nullopt);
+    };
+    const auto carAudioSettings = [&] {
+        return std::tuple{app.carPlaySpeaker, app.carPlayAudioEnabled, app.carPlayVolume};
+    };
+    const auto saveCarAudio = [&] {
+        if (carAudioFile.empty())
+            return;
+        std::ostringstream settings;
+        settings << (app.carPlaySpeaker ? "speaker" : "system") << '\n'
+                 << (app.carPlayAudioEnabled.back() ? "calls-on" : "calls-off") << '\n';
+        for (const int volume : app.carPlayVolume)
+            settings << volume << ' ';
+        settings << '\n';
+        for (size_t i = 0; i + 1 < app.carPlayAudioEnabled.size(); ++i)
+            settings << (app.carPlayAudioEnabled[i] ? 1 : 0) << ' ';
+        settings << '\n';
+        savePreviewSettings(carAudioFile, settings.str());
+    };
+    if (carPlayWindow) {
+        app.carPlayEnabled = true;
+        carPlayWindow->carPlay = std::make_unique<carplayds::Panel>();
+        if (std::ifstream route(carAudioFile); route) {
+            std::string output, calls;
+            route >> output >> calls;
+            app.carPlaySpeaker = output != "system";
+            app.carPlayAudioEnabled.back() = calls == "calls-on";
+            std::array<int, 4> volumes{};
+            if (route >> volumes[0] >> volumes[1] >> volumes[2] >> volumes[3]) {
+                carVolumesLoaded = true;
+                for (size_t i = 0; i < volumes.size(); ++i)
+                    app.carPlayVolume[i] = std::clamp(volumes[i], 0, 100);
+                for (size_t i = 0; i + 1 < app.carPlayAudioEnabled.size(); ++i) {
+                    bool enabled;
+                    if (route >> enabled)
+                        app.carPlayAudioEnabled[i] = enabled;
+                }
+            }
+        }
+        configureCarAudio();
+    }
+    auto savedCarAudio = carAudioSettings();
+    Uint64 carAudioSaveDue = 0;
+    Uint64 nextCarPlayPoll = 0;
+    bool switchPressed = false;
+#endif
     while (running) {
         SDL_Event event;
+#ifdef DECKDS_CARPLAY
+        const auto pollEvent = [&] {
+            if (SDL_PollEvent(&event))
+                return true;
+            if (!running || !carPlayVisible() || app.displaysOff())
+                return false;
+            const Uint64 now = SDL_GetTicksNS();
+            const Uint64 deadline = tick + activeFrameNs;
+            const auto waitMs = now < deadline ? static_cast<int>((deadline - now) / 1'000'000ULL) : 0;
+            return waitMs > 0 && SDL_WaitEventTimeout(&event, waitMs);
+        };
+        while (pollEvent()) {
+#else
         while (SDL_PollEvent(&event)) {
+#endif
             switch (event.type) {
             case SDL_EVENT_QUIT:
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -970,6 +1129,11 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 app.cancelInput();
+#ifdef DECKDS_CARPLAY
+                switchPressed = false;
+                if (carPlayVisible() && SDL_GetWindowID(carPlayWindow->window) == event.window.windowID)
+                    carPlayWindow->carPlay->releaseTouch();
+#endif
                 if (auto* view = findWindow(event.window.windowID)) {
                     view->pointerDown = false;
                     view->studio.cancel(app);
@@ -979,11 +1143,37 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             case SDL_EVENT_KEY_UP: {
                 const bool down = event.type == SDL_EVENT_KEY_DOWN;
                 auto key = event.key.key;
-                if (nibosShortcuts && (key == SDLK_AC_BACK || key == SDLK_SLEEP)) {
+                const bool physicalBack = nibosShortcuts && (key == SDLK_AC_BACK || key == SDLK_SLEEP);
+                if (physicalBack)
                     lastControllerEvent = WebDebugState::ControllerEvent{"Back", SDL_GetTicks(), down};
+#ifdef DECKDS_CARPLAY
+                if (carPlayWindow && (physicalBack || (carPlayPreview && key == SDLK_F3))) {
+                    if (!event.key.repeat) {
+                        if (down)
+                            switchPressed = true;
+                        else if (std::exchange(switchPressed, false)) {
+                            if (app.carSettingsOpenedFromCarPlay()) {
+                                app.cancelInput();
+                                app.closeCarSettings();
+                            } else {
+                                carPlayWindow->toggleCarPlay(app);
+                            }
+                        }
+                    }
                     break;
                 }
+#endif
+                if (physicalBack)
+                    break;
                 const bool playPauseShortcut = nibosShortcuts && key == SDLK_MEDIA_PLAY_PAUSE;
+#ifdef DECKDS_CARPLAY
+                if (carPlayVisible() && key != SDLK_VOLUMEUP && key != SDLK_VOLUMEDOWN && key != SDLK_POWER) {
+                    if (down && !app.displaysOff() &&
+                        (!event.key.repeat || key == SDLK_UP || key == SDLK_DOWN || key == SDLK_LEFT || key == SDLK_RIGHT))
+                        carPlayWindow->carPlayKey(playPauseShortcut ? SDLK_SPACE : key);
+                    break;
+                }
+#endif
                 if (playPauseShortcut) {
                     key = SDLK_SPACE;
                     lastControllerEvent = WebDebugState::ControllerEvent{"Play/Pause", SDL_GetTicks(), down};
@@ -995,6 +1185,10 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 break;
             }
             case SDL_EVENT_TEXT_INPUT:
+#ifdef DECKDS_CARPLAY
+                if (carPlayVisible())
+                    break;
+#endif
                 app.text(event.text.text, true);
                 break;
             case SDL_EVENT_GAMEPAD_ADDED:
@@ -1016,11 +1210,28 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 if (button)
                     lastControllerEvent = WebDebugState::ControllerEvent{button, SDL_GetTicks(),
                                                                          event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN};
+#ifdef DECKDS_CARPLAY
+                if (carPlayVisible()) {
+                    if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !app.displaysOff()) {
+                        const bool functionOne = event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE &&
+                            isRgDsPlusGamepad(pad);
+                        carPlayWindow->carPlayKey(functionOne ? SDLK_HOME : controllerKey(pad, event.gbutton.button));
+                    }
+                    break;
+                }
+#endif
                 if (const auto key = controllerKey(pad, event.gbutton.button); key != SDLK_UNKNOWN)
                     app.key(key, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, false, true);
                 break;
             }
             case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+#ifdef DECKDS_CARPLAY
+                if (carPlayVisible()) {
+                    if (!app.displaysOff())
+                        carPlayWindow->carPlayAxis(event.gaxis.axis, event.gaxis.value);
+                    break;
+                }
+#endif
                 if (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
                     if (const auto found = gamepads.find(event.gaxis.which); found != gamepads.end()) {
                         app.analog(SDL_GetGamepadAxis(found->second, SDL_GAMEPAD_AXIS_LEFTX) / 32768.f,
@@ -1037,6 +1248,10 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 }
                 break;
             case SDL_EVENT_MOUSE_WHEEL:
+#ifdef DECKDS_CARPLAY
+                if (carPlayVisible())
+                    break;
+#endif
                 if (auto* view = findWindow(event.wheel.windowID); view && view->kind != Window::Pane::Upper) {
                     float dx = event.wheel.x, dy = event.wheel.y;
                     if (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
@@ -1054,6 +1269,13 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 if (auto* view = findWindow(event.button.windowID); view && view->kind != Window::Pane::Upper) {
                     const float x = event.button.x, y = event.button.y;
                     const bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+#ifdef DECKDS_CARPLAY
+                    if (view->showingCarPlay) {
+                        if (!app.displaysOff() && event.button.button == SDL_BUTTON_LEFT)
+                            view->carPlayTouch(down ? carplayds::Panel::Touch::Down : carplayds::Panel::Touch::Up, x, y);
+                        break;
+                    }
+#endif
                     if (view->kind == Window::Pane::Both) {
                         view->studio.mouseButton(app, event.button.button, down, x, y);
                     } else if (event.button.button == SDL_BUTTON_LEFT &&
@@ -1067,6 +1289,13 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 break;
             case SDL_EVENT_MOUSE_MOTION:
                 if (auto* view = findWindow(event.motion.windowID); view) {
+#ifdef DECKDS_CARPLAY
+                    if (view->showingCarPlay) {
+                        if (!app.displaysOff())
+                            view->carPlayTouch(carplayds::Panel::Touch::Move, event.motion.x, event.motion.y);
+                        break;
+                    }
+#endif
                     if (view->kind == Window::Pane::Both)
                         view->studio.mouseMotion(app, event.motion.x, event.motion.y);
                     else if (view->pointerDown && view->lower.w > 0 && view->lower.h > 0)
@@ -1078,12 +1307,46 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 break;
             }
         }
-        if (app.textInput() != enteringText) {
-            enteringText = app.textInput();
+        bool wantsText = app.textInput();
+#ifdef DECKDS_CARPLAY
+        if (carPlayWindow) {
+            if (carPlayWindow->carPlay->takeCarSettingsRequest() && carPlayVisible()) {
+                carPlayWindow->toggleCarPlay(app);
+                app.showCarSettings(true);
+            }
+            if (std::exchange(app.carPlayResumeRequested, false) && !carPlayVisible())
+                carPlayWindow->toggleCarPlay(app);
+            if (!carVolumesLoaded && app.carPlayVolume == std::get<2>(savedCarAudio)) {
+                if (const auto reported = carPlayWindow->carPlay->reportedAudioVolumes()) {
+                    app.carPlayVolume = *reported;
+                    std::get<2>(savedCarAudio) = *reported;
+                    carVolumesLoaded = true;
+                }
+            }
+            const auto carAudio = carAudioSettings();
+            if (carAudio != savedCarAudio) {
+                carVolumesLoaded = true;
+                configureCarAudio();
+                savedCarAudio = carAudio;
+                carAudioSaveDue = SDL_GetTicksNS() + 350'000'000ULL;
+            }
+            if (carAudioSaveDue && SDL_GetTicksNS() >= carAudioSaveDue) {
+                saveCarAudio();
+                carAudioSaveDue = 0;
+            }
+        }
+        if (carPlayVisible()) {
+            wantsText = false;
+            if (app.displaysOff())
+                carPlayWindow->carPlay->releaseTouch();
+        }
+#endif
+        if (wantsText != enteringText) {
+            enteringText = wantsText;
             if (enteringText) SDL_StartTextInput(textWindow);
             else SDL_StopTextInput(textWindow);
         }
-        const Uint64 frameTargetNs = app.displaysOff() ? 50'000'000ULL : 15'500'000ULL;
+        const Uint64 frameTargetNs = app.displaysOff() ? 50'000'000ULL : activeFrameNs;
         Uint64 now = SDL_GetTicksNS();
         if (now - tick < frameTargetNs) {
             SDL_DelayNS(frameTargetNs - (now - tick));
@@ -1109,6 +1372,12 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 webWifi.refreshLink(app.wifiConnected);
             nextWifiPoll = now + 3'000'000'000ULL;
         }
+#ifdef DECKDS_CARPLAY
+        if (carPlayWindow && now >= nextCarPlayPoll) {
+            app.carPlayConnected = carPlayWindow->carPlay->connected();
+            nextCarPlayPoll = now + 500'000'000ULL;
+        }
+#endif
         bool scanFromWeb = false;
         if (web.running()) {
             using Type = WebConfigCommand::Type;
@@ -1404,6 +1673,11 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 window->studio.update(app, dt);
             framePresented = window->render(app) && framePresented;
         }
+        if (framePresented && restoreBacklight) {
+            // The initial KMS modeset can overwrite the levels nibOS restored at boot.
+            app.restoreHardwareBacklight();
+            restoreBacklight = false;
+        }
         if (startupFrames && framePresented) {
             SDL_Log("DeckDS startup handed off after %u presented frames at %llu ms", startupFrames,
                     static_cast<unsigned long long>(SDL_GetTicks()));
@@ -1411,6 +1685,10 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         }
     }
 
+#ifdef DECKDS_CARPLAY
+    if (carAudioSaveDue)
+        saveCarAudio();
+#endif
     web.stop();
     if (libraryReady && !settingsPath.empty())
         saveChangedSettings();
@@ -1482,11 +1760,13 @@ int dumpViews(const std::filesystem::path& outDir, bool bluetoothDemo)
 int main(int argc, char** argv)
 {
     bool separate = false, kiosk = false, swapDisplays = false, bluetoothDemo = false, showStartup = false;
+    bool carPlayPreview = false;
     std::filesystem::path dumpDir, musicPath;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--panels") separate = true;
         else if (arg == "--kiosk") kiosk = separate = true;
+        else if (arg == "--carplay") carPlayPreview = true;
         else if (arg == "--swap-displays") swapDisplays = true;
         else if (arg == "--startup-screen") showStartup = true;
         else if (arg == "--bluetooth-demo") bluetoothDemo = true;
@@ -1501,9 +1781,21 @@ int main(int argc, char** argv)
         else if (arg == "--dump-views" && i + 1 < argc) dumpDir = argv[++i];
         else {
             std::cout << "Usage: DeckDS [--panels | --kiosk | --dump-views <dir>] [--swap-displays] [--startup-screen] "
-                         "[--bluetooth-demo | --music-path <dir>]\n";
+                         "[--carplay] [--bluetooth-demo | --music-path <dir>]\n";
             return arg == "--help" ? 0 : 2;
         }
+    }
+    if (carPlayPreview) {
+#ifndef DECKDS_CARPLAY
+        std::cerr << "--carplay requires a build with DECKDS_CARPLAY enabled.\n";
+        return 2;
+#else
+        if (!dumpDir.empty()) {
+            std::cerr << "--carplay requires a live preview.\n";
+            return 2;
+        }
+        separate = true;
+#endif
     }
     if (!musicPath.empty() && (bluetoothDemo || !dumpDir.empty())) {
         std::cerr << "--music-path opens the live preview and cannot be combined with demo or snapshot options.\n";
@@ -1527,7 +1819,7 @@ int main(int argc, char** argv)
         SDL_Quit();
         return 1;
     }
-    const int result = dumpDir.empty() ? run(separate, kiosk, swapDisplays, bluetoothDemo, musicPath, showStartup)
+    const int result = dumpDir.empty() ? run(separate, kiosk, swapDisplays, bluetoothDemo, musicPath, showStartup, carPlayPreview)
                                        : dumpViews(dumpDir, bluetoothDemo);
     TTF_Quit();
     SDL_Quit();

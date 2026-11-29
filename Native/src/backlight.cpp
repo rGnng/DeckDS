@@ -49,6 +49,30 @@ void ScreenBacklight::enable()
         maximum = {};
 }
 
+void ScreenBacklight::restore()
+{
+    if (!available())
+        enable();
+    if (!available())
+        return;
+    for (size_t i = 0; i < panels.size(); ++i) {
+        std::error_code error;
+        const auto device = std::filesystem::read_symlink(panels[i], error);
+        if (error)
+            continue;
+        int raw = 0;
+        std::ifstream saved(std::filesystem::path("/var/lib/nibos/backlight") / device.filename());
+        if (!(saved >> raw) || raw < 1 || raw > maximum[i])
+            continue;
+        std::ofstream output(panels[i] / "brightness");
+        output << raw << '\n';
+        output.close();
+        if (!output)
+            SDL_Log("Unable to restore the %s backlight", panels[i].filename().c_str());
+    }
+    refresh();
+}
+
 bool ScreenBacklight::refresh()
 {
     if (!available())
@@ -96,6 +120,7 @@ bool ScreenBacklight::setPercent(int percent)
 }
 #else
 void ScreenBacklight::enable() {}
+void ScreenBacklight::restore() {}
 bool ScreenBacklight::refresh() { return false; }
 bool ScreenBacklight::setPercent(int) { return false; }
 #endif
