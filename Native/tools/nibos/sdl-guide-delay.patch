@@ -1,0 +1,13 @@
+diff --git a/src/joystick/SDL_gamepad.c b/src/joystick/SDL_gamepad.c
+index 2dfa729..1f23759 100644
+--- a/src/joystick/SDL_gamepad.c
++++ b/src/joystick/SDL_gamepad.c
+@@ -41,7 +41,7 @@
+ 
+ 
+ // Many gamepads turn the center button into an instantaneous button press
+-#define SDL_MINIMUM_GUIDE_BUTTON_DELAY_MS 250
++#define SDL_MINIMUM_GUIDE_BUTTON_DELAY_MS 120
+ 
+ #define SDL_GAMEPAD_CRC_FIELD           "crc:"
+ #define SDL_GAMEPAD_CRC_FIELD_SIZE      4 // hard-coded for speed

@@ -28,6 +28,8 @@ Click the lower panel to simulate touch. Use **Keys** for keyboard shortcuts or 
 
 Use `--kiosk --swap-displays` on systems that list the bottom panel first, such as nibOS. On nibOS, launch with `SDL_VIDEODRIVER=kmsdrm SDL_KMSDRM_ATOMIC=0`. Kiosk mode uses both hardware backlights for screen brightness on nibOS. The controls follow changes from the system's brightness shortcut.
 
+For the shorter Function 1 release delay, apply the [120 ms Guide patch](Native/tools/nibos/sdl-guide-delay.patch) to SDL `release-3.4.20` and build a shared ARM64 SDL library with KMSDRM. Set `-DSDL_UNIX_CONSOLE_BUILD=ON` for a KMSDRM-only build. Install the built library as `app/lib/libSDL3.so.0` relative to the nibOS launcher. The launcher loads that copy for DeckDS.
+
 Build with `libpulse` to sync the DeckDS and Web Config volume controls with the active PipeWire output in nibOS kiosk mode. Volume and mute changes from the handheld's buttons or the system are reflected in DeckDS.
 
 On Linux, DeckDS exposes playback controls and track metadata over MPRIS. The nibOS [launcher](Native/tools/nibos/launch.sh) starts the OS's `mpris-proxy` service so Bluetooth receivers can control playback and read title, artist, and album. The [cover art test launcher](Native/tools/nibos/cover-art-test.sh) accepts a bundle with patched BlueZ and OBEX binaries for AVRCP Cover Art. Its override lasts until reboot and can be removed sooner with `cover-art-test.sh stop`.

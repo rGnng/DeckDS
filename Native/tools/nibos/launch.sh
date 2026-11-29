@@ -42,4 +42,8 @@ if command -v mpris-proxy >/dev/null; then
     systemctl --user start mpris-proxy.service &
 fi
 
+if [[ -f "$launcher_dir/app/lib/libSDL3.so.0" ]]; then
+    export LD_LIBRARY_PATH="$launcher_dir/app/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
 "$player" --kiosk --swap-displays --startup-screen "$@"
