@@ -225,6 +225,8 @@ public:
 
 #ifdef DECKDS_CARPLAY
     bool showingCarPlay = false;
+    bool carPlayFramePresented = false;
+    std::array<int, 4> carPlayWindowSize{};
     std::unique_ptr<carplayds::Panel> carPlay;
     std::array<int, 2> carPlayStick{};
 
@@ -232,6 +234,7 @@ public:
     {
         ui.cancelInput();
         pointerDown = false;
+        carPlayFramePresented = false;
         carPlayStick = {};
         if (showingCarPlay)
             carPlay->hide();
@@ -241,12 +244,6 @@ public:
         }
         showingCarPlay = !showingCarPlay;
         SDL_Log("Lower panel: %s", showingCarPlay ? "CarPlay" : "DeckDS");
-    }
-
-    void carPlayTouch(carplayds::Panel::Touch action, float x, float y)
-    {
-        if (lower.w > 0 && lower.h > 0)
-            carPlay->touch(action, (x - lower.x) * 1024 / lower.w, (y - lower.y) * 768 / lower.h);
     }
 
     void carPlayKey(SDL_Keycode key)
@@ -297,8 +294,31 @@ public:
         SDL_GetRenderOutputSize(renderer, &pixelWidth, &pixelHeight);
         if (width <= 0 || height <= 0)
             return false;
-        draw->beginFrame();
         const float pixelRatio = static_cast<float>(pixelWidth) / width;
+        const float verticalPixelRatio = static_cast<float>(pixelHeight) / height;
+        const float scale = std::min(width / 1024.f, height / 768.f);
+        const Rect placement{std::round((width - 1024 * scale) / 2), std::round((height - 768 * scale) / 2),
+                             1024 * scale, 768 * scale};
+#ifdef DECKDS_CARPLAY
+        const bool projecting = showingCarPlay && !ui.displaysOff();
+        if (projecting) {
+            const std::array size{width, height, pixelWidth, pixelHeight};
+            if (carPlayFramePresented && carPlayWindowSize == size && !carPlay->needsRedraw())
+                return true;
+
+            SDL_SetRenderTarget(renderer, nullptr);
+            SDL_SetRenderScale(renderer, pixelRatio, verticalPixelRatio);
+            draw->clear(color(0x0c0d11));
+            if (carPlay->render(renderer, placement)) {
+                lower = placement;
+                carPlayWindowSize = size;
+                carPlayFramePresented = SDL_RenderPresent(renderer);
+                return carPlayFramePresented;
+            }
+        }
+        carPlayFramePresented = false;
+#endif
+        draw->beginFrame();
         if (top) {
             SDL_SetRenderTarget(renderer, top);
             SDL_SetRenderScale(renderer, 1.f, 1.f);
@@ -308,29 +328,24 @@ public:
             SDL_SetRenderTarget(renderer, bottom);
             SDL_SetRenderScale(renderer, 1.f, 1.f);
 #ifdef DECKDS_CARPLAY
-            if (showingCarPlay && !ui.displaysOff()) {
+            if (projecting) {
                 draw->theme = Theme::Obsidian;
                 draw->clear(color(0x08090c));
-                if (!carPlay->render(renderer, {0, 0, 1024, 768})) {
-                    draw->label("CarPlay", {0, 282, 1024, 62}, Size::Title, draw->p().text, Face::Display, Align::Center);
-                    draw->label(carPlay->status(), {0, 352, 1024, 58}, Size::Body, draw->p().dim,
-                                Face::Display, Align::Center);
-                }
+                draw->label("CarPlay", {0, 282, 1024, 62}, Size::Title, draw->p().text, Face::Display, Align::Center);
+                draw->label(carPlay->status(), {0, 352, 1024, 58}, Size::Body, draw->p().dim,
+                            Face::Display, Align::Center);
             } else
 #endif
                 ui.lower(*draw);
         }
         SDL_SetRenderTarget(renderer, nullptr);
-        SDL_SetRenderScale(renderer, pixelRatio, static_cast<float>(pixelHeight) / height);
+        SDL_SetRenderScale(renderer, pixelRatio, verticalPixelRatio);
         draw->theme = Theme::Obsidian;
         draw->clear(color(0x0c0d11));
         if (kind == Pane::Both)
             studio.render(*draw, ui, window, top, bottom, static_cast<float>(width), static_cast<float>(height),
-                          pixelRatio, static_cast<float>(pixelHeight) / height);
+                          pixelRatio, verticalPixelRatio);
         else {
-            const float scale = std::min(width / 1024.f, height / 768.f);
-            const Rect placement{std::round((width - 1024 * scale) / 2), std::round((height - 768 * scale) / 2),
-                                 1024 * scale, 768 * scale};
             if (kind == Pane::Lower) lower = placement;
             else upper = placement;
             auto* panel = bottom ? bottom : top;
@@ -1127,6 +1142,13 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
                 running = false;
                 break;
+#ifdef DECKDS_CARPLAY
+            case SDL_EVENT_WINDOW_EXPOSED:
+            case SDL_EVENT_WINDOW_RESTORED:
+                if (carPlayVisible() && SDL_GetWindowID(carPlayWindow->window) == event.window.windowID)
+                    carPlayWindow->carPlayFramePresented = false;
+                break;
+#endif
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 app.cancelInput();
 #ifdef DECKDS_CARPLAY
@@ -1272,7 +1294,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
 #ifdef DECKDS_CARPLAY
                     if (view->showingCarPlay) {
                         if (!app.displaysOff() && event.button.button == SDL_BUTTON_LEFT)
-                            view->carPlayTouch(down ? carplayds::Panel::Touch::Down : carplayds::Panel::Touch::Up, x, y);
+                            view->carPlay->touch(down ? carplayds::Panel::Touch::Down : carplayds::Panel::Touch::Up, x, y);
                         break;
                     }
 #endif
@@ -1292,7 +1314,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
 #ifdef DECKDS_CARPLAY
                     if (view->showingCarPlay) {
                         if (!app.displaysOff())
-                            view->carPlayTouch(carplayds::Panel::Touch::Move, event.motion.x, event.motion.y);
+                            view->carPlay->touch(carplayds::Panel::Touch::Move, event.motion.x, event.motion.y);
                         break;
                     }
 #endif
