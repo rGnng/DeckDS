@@ -14,6 +14,7 @@ set(NATIVE_SVGS
     "${NATIVE_ASSETS}/dials/vu-obsidian.svg"
     "${NATIVE_ASSETS}/icons/arrow-repeat.svg"
     "${NATIVE_ASSETS}/icons/battery.svg"
+    "${NATIVE_ASSETS}/icons/battery-charging.svg"
     "${NATIVE_ASSETS}/icons/close.svg"
     "${NATIVE_ASSETS}/icons/wifi.svg"
     "${NATIVE_ASSETS}/icons/wifi-off.svg"
@@ -31,13 +32,21 @@ configure_file("${NATIVE_ASSETS}/design_assets.inc.in" "${ASSET_HEADER}" @ONLY)
 add_executable(DeckDS MACOSX_BUNDLE
     src/main.cpp src/studio.cpp src/player.cpp src/draw.cpp src/stage.cpp src/deck_ui.cpp src/preview_state.cpp
     src/backlight.cpp src/bluetooth.cpp src/media.cpp src/media_playback.cpp src/media_visuals.cpp src/output_volume.cpp
-    src/web_config.cpp src/mpris.cpp
+    src/web_config.cpp src/mpris.cpp src/startup.cpp
     "${ASSET_HEADER}"
 )
 target_compile_features(DeckDS PRIVATE cxx_std_20)
 target_compile_options(DeckDS PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(DeckDS PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(DeckDS PRIVATE SDL3::SDL3 SDL3_ttf::SDL3_ttf SDL3_image::SDL3_image)
+set(STARTUP_BUILD_HEADER "${CMAKE_CURRENT_BINARY_DIR}/startup_build.inc")
+add_custom_target(DeckDSStartupBuild
+    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT_FILE=${STARTUP_BUILD_HEADER}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/startup_build.cmake"
+    BYPRODUCTS "${STARTUP_BUILD_HEADER}"
+    VERBATIM
+)
+add_dependencies(DeckDS DeckDSStartupBuild)
 if(PkgConfig_FOUND)
     pkg_check_modules(MICROHTTPD QUIET IMPORTED_TARGET libmicrohttpd>=0.9.71)
     if(MICROHTTPD_FOUND AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))

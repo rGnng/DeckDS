@@ -143,6 +143,8 @@ struct MprisPlayer::Impl {
     std::string artworkKey, artworkUri;
     bool artworkPending = false, canControl = true;
 
+    bool ready() const { return rootId && playerId; }
+
     explicit Impl(DeckUi& ui) : app(ui)
     {
         if (interfaces) {
@@ -366,9 +368,11 @@ struct MprisPlayer::Impl {
 struct MprisPlayer::Impl {
     explicit Impl(DeckUi&) {}
     void update(bool) {}
+    bool ready() const { return false; }
 };
 #endif
 
 MprisPlayer::MprisPlayer(DeckUi& app) : impl(std::make_unique<Impl>(app)) {}
 MprisPlayer::~MprisPlayer() = default;
 void MprisPlayer::update(bool canControl) { impl->update(canControl); }
+bool MprisPlayer::ready() const { return impl->ready(); }

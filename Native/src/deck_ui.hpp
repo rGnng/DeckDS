@@ -28,6 +28,7 @@ public:
     bool clock24h = true;
     int clockOffsetMinutes = 0;
     int batteryPercent = 100;
+    bool batteryCharging = false;
     bool wifiConnected = false;
     std::string mediaStatus;
     std::optional<MusicScan> musicScan;
@@ -188,8 +189,8 @@ private:
     int selectionBeforeMissingFiles = 0, libraryScanFocus = 0;
     bool removingMissingFiles = false;
     Input input = Input::None;
-    bool symbols = false, utility = false, toolFocus = false, keypad = false;
-    float utilityAnim = 0, searchAnim = 0, keyboardHeight = 0;
+    bool symbols = false, toolFocus = false, keypad = false;
+    float searchAnim = 0, keyboardHeight = 0;
     std::array<float, 2> catBtnAnim{};
     std::array<float, 3> detailBtnAnim{};
     std::string query, playlistName;
@@ -221,6 +222,8 @@ private:
     float analogX = 0, analogY = 0;
     Rect listBox{}, settingsBox{12, 192, 924, 560}, sheetListBox{};
     float scroll = 0, scrollFrom = 0, scrollTarget = 0, scrollTime = 1, scrollLimit = 0;
+    bool settleToolbarAfterWheel = false;
+    float catalogRailLimit = 0, railToolbarHeight = 0;
     float settingsScroll = 0, settingsScrollFrom = 0, settingsScrollTarget = 0, settingsScrollTime = 1, settingsLimit = 0;
     float railPopup = 0;
     float sheetListScroll = 0, sheetListLimit = 180;
@@ -268,6 +271,9 @@ private:
     void targetScroll(float target, bool animate = true);
     void targetSettingsScroll(float target, bool animate = true);
     void scrollWithStick(float seconds);
+    float catalogScrollStart() const;
+    void settleCatalogToolbar();
+    void finishCatalogPointerScroll();
     float expectedCatalogHeight() const;
     float catalogScrollLimit(float viewHeight, float keyboardPad = 0) const;
     CatalogPosition catalogPosition() const;

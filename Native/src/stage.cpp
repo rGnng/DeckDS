@@ -340,8 +340,8 @@ void drawStage(Draw& d, const Player& player, const Meter& meter, int stage, flo
 }
 
 void drawTopChrome(Draw& d, const Player& player, float dockTitle, std::string_view clockText,
-                   int batteryPercent, bool wifiConnected, bool bluetoothConnected, std::optional<float> syncPhase,
-                   float progressSlide, float stageCentering)
+                   int batteryPercent, bool batteryCharging, bool wifiConnected, bool bluetoothConnected,
+                   std::optional<float> syncPhase, float progressSlide, float stageCentering)
 {
     const auto& p = d.p();
     const auto* track = player.track();
@@ -380,11 +380,13 @@ void drawTopChrome(Draw& d, const Player& player, float dockTitle, std::string_v
     d.icon("bluetooth", {bluetoothX, iconY, iconDim, iconDim}, bluetoothConnected ? p.dim : alpha(p.dim, .32f), 0);
     d.icon(wifiConnected ? "wifi" : "wifi-off", {wifiX, iconY, iconDim, iconDim},
            wifiConnected ? p.dim : p.muted, 0);
-    d.icon("battery", {batX, iconY, iconDim, iconDim}, p.dim, 0);
-    const int batterySteps = (std::clamp(batteryPercent, 0, 100) + 5) / 10;
-    // The fill spans x=4–24 and y=11–21 within the 32 px battery icon.
-    if (batterySteps > 0)
-        d.rect({batX + 4, iconY + 11, 2.f * batterySteps, 10}, p.dim);
+    const Rect battery{batX, iconY, iconDim, iconDim};
+    d.icon(batteryCharging ? "battery-charging" : "battery", battery, p.dim, 0);
+    if (!batteryCharging) {
+        const int batterySteps = (std::clamp(batteryPercent, 0, 100) + 5) / 10;
+        // Match the fill area of Bootstrap's battery-full at 32 pixels.
+        d.rect({batX + 4, iconY + 12, 2.f * batterySteps, 8}, p.dim);
+    }
 
     d.label(clockText, {clockX, 0, clockW, 62}, statusSize, p.dim, Face::Mono, Align::Right, false, false, statusWeight);
     if (track && dockTitle > 0) {

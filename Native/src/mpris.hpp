@@ -10,6 +10,7 @@ public:
     ~MprisPlayer();
 
     void update(bool canControl);
+    bool ready() const;
 
 private:
     struct Impl;

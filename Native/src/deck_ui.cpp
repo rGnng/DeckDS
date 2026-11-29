@@ -38,12 +38,12 @@ enum TrackOptId {
 };
 enum SettingsRow {
     BrightnessRow,
+    VisualThemeRow,
+    AccentRow,
     TimeFormatRow,
 #if DECKDS_ENABLE_SET_CLOCK
     SetClockRow,
 #endif
-    VisualThemeRow,
-    AccentRow,
     SfxRow,
     SfxVolumeRow,
     SfxOutputRow,
@@ -64,6 +64,7 @@ constexpr float stageCenteringSeconds = .050f;
 constexpr float catalogTop = 92.f;
 constexpr float catalogBottom = 752.f;
 constexpr float catalogToolbarHeight = 104.f;
+constexpr float catalogToolbarCardHeight = 88.f;
 constexpr float catalogInset = 4.f;
 constexpr float catalogEndPadding = 16.f;
 constexpr float listRowHeight = 116.f;
@@ -400,13 +401,6 @@ void DeckUi::update(double dt)
         waveformLoadProgress = (!local || deckWaveform) ? 1.f : 0.f;
     }
 
-    if (scroll > 16.f && utility && !toolFocus && query.empty() && input == Input::None)
-        utility = false;
-
-    const bool utilVisible = (utility || !query.empty() || input == Input::Search) &&
-                             tab != Tab::Deck && tab != Tab::Queue && details.empty();
-    utilityAnim = expApproach(utilityAnim, utilVisible ? 1.f : 0.f, step, .22f);
-
     const bool fullSearch = !query.empty() || input == Input::Search;
     searchAnim = expApproach(searchAnim, fullSearch ? 1.f : 0.f, step, .22f);
 
@@ -428,6 +422,14 @@ void DeckUi::update(double dt)
     if (scrollTime < 1) {
         scrollTime = std::min(1.f, scrollTime + step / .20f);
         scroll = std::lerp(scrollFrom, scrollTarget, smooth(scrollTime));
+    }
+    if (settleToolbarAfterWheel && scrollTime >= 1.f) {
+        settleToolbarAfterWheel = false;
+        settleCatalogToolbar();
+    }
+    if (railToolbarHeight > 0.f && !listPointer && input != Input::Search &&
+        (!pressed || pressed->action != Action::Rail)) {
+        railToolbarHeight = std::max(0.f, railToolbarHeight - step * catalogToolbarHeight / .20f);
     }
     if (settingsScrollTime < 1) {
         settingsScrollTime = std::min(1.f, settingsScrollTime + step / .20f);
@@ -524,7 +526,7 @@ void DeckUi::upper(Draw& d, SDL_Texture* fadeLayer)
         constexpr Uint64 rotationMs = 1200;
         syncPhase = static_cast<float>(SDL_GetTicks() % rotationMs) / rotationMs;
     }
-    drawTopChrome(d, player, title, clockString(), batteryPercent, wifiConnected, bluetoothConnected(),
+    drawTopChrome(d, player, title, clockString(), batteryPercent, batteryCharging, wifiConnected, bluetoothConnected(),
                   syncPhase, std::min(1.f, deckProgressTransition), stageCentering);
     if (!screenBacklight.available())
         d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
@@ -695,7 +697,9 @@ void DeckUi::expandingButton(Draw& d, Rect r, Action action, int value, std::str
 void DeckUi::tabs(Draw& d)
 {
     const auto& p = d.p();
-    d.rect({0, 0, 1024, 76}, p.elevated);
+    constexpr float barHeight = 76.f;
+    constexpr float shoulderWidth = 88.f;
+    d.rect({0, 0, fullPanel.w, barHeight}, p.elevated);
     d.rect({0, 74, 1024, 2}, p.border);
     const int current = static_cast<int>(tab);
     const int visualTab = tabSliding ? slideTab : current;
@@ -705,6 +709,8 @@ void DeckUi::tabs(Draw& d)
            current > 0 ? p.card : p.elevated, current > 0 ? p.dim : alpha(p.dim, .35f));
     button(d, {944, 12, 64, 52}, Action::Tab, current + 1, {}, "R1", false, false, 32,
            current < 5 ? p.card : p.elevated, current < 5 ? p.dim : alpha(p.dim, .35f));
+    hit({0, 0, shoulderWidth, barHeight}, Action::Tab, current - 1);
+    hit({fullPanel.w - shoulderWidth, 0, shoulderWidth, barHeight}, Action::Tab, current + 1);
     float x = 92;
     for (int i = 0; i < 6; ++i) {
         const float left = even(x);
@@ -1187,18 +1193,20 @@ void DeckUi::catalog(Draw& d)
     const auto& entries = rows();
     const bool root = details.empty();
     const bool isQueue = tab == Tab::Queue;
-    const bool searchable = root && !isQueue;
-    const float top = catalogTop + (root ? (searchable ? even(utilityAnim * catalogToolbarHeight) : 0.f)
-                                         : catalogToolbarHeight);
+    const float scrollStart = catalogScrollStart();
+    const bool scrollToolbar = scrollStart < 0.f;
+    // The rail can scrub rows under an open toolbar without moving the toolbar.
+    const float toolbarHeight = scrollToolbar ? even(std::max(-scroll, railToolbarHeight)) : 0.f;
+    const float top = catalogTop + (root ? toolbarHeight : catalogToolbarHeight);
     const float maxBottom = catalogBottom;
     listBox = {12.f, top, 924.f, std::max(0.f, maxBottom - top)};
     const float oskPad = (input == Input::Search && sheet == Sheet::None && keyboardHeight > 1.f)
                        ? (keyboardHeight + 16.f) : 0.f;
-    scrollLimit = catalogScrollLimit(listBox.h, oskPad);
-    scroll = std::clamp(scroll, 0.f, scrollLimit);
-    scrollTarget = std::clamp(scrollTarget, 0.f, scrollLimit);
+    scrollLimit = catalogScrollLimit(scrollToolbar ? catalogBottom - catalogTop : listBox.h, oskPad);
+    scroll = std::clamp(scroll, scrollStart, scrollLimit);
+    scrollTarget = std::clamp(scrollTarget, scrollStart, scrollLimit);
     selection = std::clamp(selection, 0, std::max(0, static_cast<int>(entries.size()) - 1));
-    const float yPos = even(scroll);
+    const float yPos = std::max(0.f, even(scroll) + toolbarHeight);
     const bool clearView = input == Input::None && sheet == Sheet::None && !showKeys;
     const Row* highlighted = nullptr;
     if (clearView && !entries.empty()) {
@@ -1270,15 +1278,15 @@ void DeckUi::catalog(Draw& d)
                 Face::Display, Align::Left, true, true);
         d.label(headerSub, {titleX, 144, maxTextW, 26}, Size::Caption, p.dim,
                 Face::Mono, Align::Left, false, true, 600);
-    } else if (searchable && utilityAnim > .01f) {
+    } else if (toolbarHeight > 0.f) {
         const bool fullSearch = !query.empty() || input == Input::Search;
         const float searchWidth = even(std::lerp(320.f, 960.f, searchAnim));
-        const float reveal = even(utilityAnim * 96.f);
-        const float barY = 92.f - (88.f - std::min(88.f, reveal));
+        const float barY = top - catalogToolbarHeight;
         const float y = barY + 14.f;
-        d.clip({8, 86, 1008, reveal + 10});
-        hitClip = Rect{0, 92, 1024, std::min(88.f, reveal)};
-        d.frame({16, barY, 992, 88}, d.vfd() ? 2 : 16, p.card, p.strong);
+        d.clip({8, catalogTop, 1008, toolbarHeight});
+        const float visibleCard = std::max(0.f, barY + catalogToolbarCardHeight - catalogTop);
+        hitClip = Rect{0, catalogTop, fullPanel.w, visibleCard};
+        d.frame({16, barY, 992, catalogToolbarCardHeight}, d.vfd() ? 2 : 16, p.card, p.strong);
 
         const Rect search{32, y, searchWidth, 60};
         const bool searchFocus = input == Input::Search || (toolFocus && toolSelection == 0);
@@ -1590,12 +1598,14 @@ void DeckUi::catalog(Draw& d)
         if (count > 1)
             ticks.push_back(mark(count - 1));
     }
-    drawScrollbar(d, rail, scroll, scrollLimit, Action::Rail, ticks);
+    catalogRailLimit = scrollToolbar ? catalogScrollLimit(listBox.h, oskPad) : scrollLimit;
+    const float railOffset = scrollToolbar ? yPos : scroll;
+    drawScrollbar(d, rail, railOffset, catalogRailLimit, Action::Rail, ticks);
 
-    if (railPopup > 0 && showNumbers && scrollLimit > 0) {
+    if (railPopup > 0 && showNumbers && catalogRailLimit > 0) {
         int nearIdx = 0;
         for (int i = 0; i < count; ++i) {
-            if (entries[i].box.y + entries[i].box.h * .5f >= scroll) {
+            if (entries[i].box.y + entries[i].box.h * .5f >= railOffset) {
                 nearIdx = i;
                 break;
             }
@@ -1972,7 +1982,21 @@ void DeckUi::overlay(Draw& d)
         d.frame({thumb - 22, sy + 48, 44, 44}, d.vfd() ? 2 : 12, p.accent, p.card);
         hit({38, sy + 44, 872, 54}, Action::Brightness);
 
-        float cy = sy + settingsRowOffset(TimeFormatRow);
+        float cy = sy + settingsRowOffset(VisualThemeRow);
+        card({16, cy, 916, settingsRowHeight}, "VISUAL THEME", VisualThemeRow);
+        for (int i = 0; i < 3; ++i)
+            segment({38.f + i * 294.f, cy + 54, 284, 64}, i,
+                    themeNames[i], static_cast<int>(theme) == i);
+
+        cy = sy + settingsRowOffset(AccentRow);
+        card({16, cy, 916, settingsRowHeight}, "ACCENT COLOR", AccentRow);
+        const auto presets = accentPresets(theme);
+        const int curAcc = currentAccent();
+        for (int i = 0; i < 4; ++i)
+            segment({38.f + i * 220.f, cy + 54, 210, 64}, 10 + i,
+                    presets[i].name, curAcc == i, presets[i].swatch);
+
+        cy = sy + settingsRowOffset(TimeFormatRow);
         card({16, cy, 916, settingsRowHeight}, "TIME FORMAT", TimeFormatRow);
         segment({38, cy + 54, 430, 64}, 50, "12-Hour (12h)", !clock24h);
         segment({480, cy + 54, 430, 64}, 51, "24-Hour (24h)", clock24h);
@@ -1995,20 +2019,6 @@ void DeckUi::overlay(Draw& d)
             clkX += bw + 12.f;
         }
 #endif
-
-        cy = sy + settingsRowOffset(VisualThemeRow);
-        card({16, cy, 916, settingsRowHeight}, "VISUAL THEME", VisualThemeRow);
-        for (int i = 0; i < 3; ++i)
-            segment({38.f + i * 294.f, cy + 54, 284, 64}, i,
-                    themeNames[i], static_cast<int>(theme) == i);
-
-        cy = sy + settingsRowOffset(AccentRow);
-        card({16, cy, 916, settingsRowHeight}, "ACCENT COLOR", AccentRow);
-        const auto presets = accentPresets(theme);
-        const int curAcc = currentAccent();
-        for (int i = 0; i < 4; ++i)
-            segment({38.f + i * 220.f, cy + 54, 210, 64}, 10 + i,
-                    presets[i].name, curAcc == i, presets[i].swatch);
 
         cy = sy + settingsRowOffset(SfxRow);
         card({16, cy, 916, settingsRowHeight}, "UI SOUND FX", SfxRow);
@@ -2317,8 +2327,9 @@ void DeckUi::overlay(Draw& d)
 
 void DeckUi::targetScroll(float target, bool animate)
 {
+    settleToolbarAfterWheel = false;
     scrollFrom = scroll;
-    scrollTarget = std::clamp(target, 0.f, scrollLimit);
+    scrollTarget = std::clamp(target, catalogScrollStart(), scrollLimit);
     scrollTime = animate ? 0 : 1;
     if (!animate)
         scroll = scrollTarget;
@@ -2340,9 +2351,9 @@ void DeckUi::scrollWithStick(float seconds)
         return;
     const float deflection = (tilt - stickDeadZone) / (1.f - stickDeadZone);
     const float step = std::copysign(deflection * deflection * seconds, analogY);
-    const auto scrollBy = [&](float offset, float limit) {
-        const float speed = std::max(720.f, limit / 3.f);
-        return std::clamp(offset + step * speed, 0.f, limit);
+    const auto scrollBy = [&](float offset, float limit, float start = 0.f) {
+        const float speed = std::max(720.f, (limit - start) / 3.f);
+        return std::clamp(offset + step * speed, start, limit);
     };
 
     if (sheet == Sheet::Settings) {
@@ -2351,7 +2362,7 @@ void DeckUi::scrollWithStick(float seconds)
         sheetListScroll = scrollBy(sheetListScroll, sheetListLimit);
     } else if (sheet == Sheet::None && tab != Tab::Deck && mediaStatus.empty() &&
                (!musicScan || musicScan->inBackground)) {
-        const float next = scrollBy(scroll, scrollLimit);
+        const float next = scrollBy(scroll, scrollLimit, catalogScrollStart());
         if (next != scroll) {
             targetScroll(next, false);
             railPopup = .75f;
@@ -2361,12 +2372,33 @@ void DeckUi::scrollWithStick(float seconds)
     }
 }
 
+float DeckUi::catalogScrollStart() const
+{
+    // The toolbar occupies the scroll range above the first item.
+    return details.empty() && tab != Tab::Deck && tab != Tab::Queue ? -catalogToolbarHeight : 0.f;
+}
+
+void DeckUi::settleCatalogToolbar()
+{
+    const float start = catalogScrollStart();
+    if (scroll > start && scroll < 0.f)
+        targetScroll(scroll <= start / 2.f ? start : 0.f);
+}
+
+void DeckUi::finishCatalogPointerScroll()
+{
+    if (railToolbarHeight > 0.f && scroll > -railToolbarHeight) {
+        if (input != Input::Search && scroll < 0.f)
+            targetScroll(0.f);
+        return;
+    }
+    railToolbarHeight = 0.f;
+    settleCatalogToolbar();
+}
+
 float DeckUi::expectedCatalogHeight() const
 {
-    const bool root = details.empty();
-    const bool searchable = root && tab != Tab::Queue;
-    const bool utilOpen = searchable && (utility || !query.empty() || input == Input::Search);
-    return catalogBottom - catalogTop - (root && !utilOpen ? 0.f : catalogToolbarHeight);
+    return catalogBottom - catalogTop - (details.empty() ? 0.f : catalogToolbarHeight);
 }
 
 float DeckUi::catalogScrollLimit(float viewHeight, float keyboardPad) const
@@ -2436,7 +2468,7 @@ void DeckUi::restoreCatalogPosition(const CatalogPosition& position, bool reveal
     if (top < visibleTop)
         targetScroll(top);
     else if (bottom > visibleTop + height)
-        targetScroll(bottom - height);
+        targetScroll(std::max(0.f, bottom - height));
 }
 
 DeckUi::CatalogPosition DeckUi::defaultCatalogPosition() const
@@ -2473,11 +2505,11 @@ void DeckUi::keepSelectedVisible()
     const Rect box = row.box;
     const float visible = std::max(60.f, expectedListH - oskPad);
     const float firstOffset = row.queuePart == QueuePart::UpNext ? cachedUpNextOffset : 0.f;
-    float target = std::max(scrollTarget, firstOffset);
+    float target = firstOffset > 0.f ? std::max(scrollTarget, firstOffset) : scrollTarget;
     if (box.y < target)
         target = std::max(firstOffset, box.y - 4.f);
     else if (box.y + box.h + 16.f > target + visible)
-        target = box.y + box.h + 16.f - visible;
+        target = std::max(0.f, box.y + box.h + 16.f - visible);
     if (target != scrollTarget)
         targetScroll(target);
 }
@@ -2497,9 +2529,19 @@ void DeckUi::keepSettingsVisible()
 
 void DeckUi::scrubRail(float y)
 {
-    if (listBox.h <= 68)
+    const bool scrollToolbar = catalogScrollStart() < 0.f;
+    const Rect bounds = scrollToolbar && pressed ? pressed->box : listBox;
+    if (bounds.h <= 68)
         return;
-    targetScroll(scrollRailFraction(listBox, y) * scrollLimit, false);
+    const float fraction = scrollRailFraction(bounds, y);
+    if (scrollToolbar) {
+        if (catalogRailLimit <= 0.f)
+            return;
+        const float offset = std::clamp(fraction, 0.f, 1.f) * catalogRailLimit;
+        targetScroll(offset - railToolbarHeight, false);
+    } else {
+        targetScroll(fraction * scrollLimit, false);
+    }
     railPopup = .75f;
 }
 
@@ -2629,10 +2671,11 @@ void DeckUi::setTab(int index)
         tabTime = 0;
     }
     details.clear();
+    railToolbarHeight = 0.f;
     query.clear();
     input = Input::None;
-    utility = toolFocus = false;
-    utilityAnim = searchAnim = 0;
+    toolFocus = false;
+    searchAnim = 0;
     openSheet(Sheet::None);
     rowsValid = false;
     keypad = tab != Tab::Deck;
@@ -2685,7 +2728,8 @@ void DeckUi::selectRow(int index)
     } else {
         rememberRootPosition();
         details.push_back({row, catalogPosition()});
-        utility = toolFocus = false;
+        railToolbarHeight = 0.f;
+        toolFocus = false;
         selection = 0;
         targetScroll(0, false);
     }
@@ -2866,8 +2910,8 @@ void DeckUi::openInput(Input field)
     symbols = false;
     keySelection = 0;
     if (field == Input::Search) {
-        utility = true;
         toolFocus = false;
+        targetScroll(catalogScrollStart());
     } else if (field == Input::Playlist) {
         if (sheet != Sheet::Playlist) {
             playlistName.clear();
@@ -2895,7 +2939,8 @@ void DeckUi::closeInput(bool doConfirm)
     }
     input = Input::None;
     rowsValid = false;
-    targetScroll(0, false);
+    railToolbarHeight = 0.f;
+    targetScroll(catalogScrollStart(), false);
     selection = 0;
 }
 
@@ -2916,7 +2961,7 @@ void DeckUi::back()
         marqueeRow = touchSelectedTrack = -1;
         toolFocus = false;
         if (details.empty())
-            utilityAnim = searchAnim = query.empty() ? 0.f : 1.f;
+            searchAnim = query.empty() ? 0.f : 1.f;
         const bool revealAlbum = detail.row.source == Tab::Albums;
         if (revealAlbum)
             detail.parent.item.emplace(detail.row);
@@ -2926,8 +2971,10 @@ void DeckUi::back()
         toolFocus = false;
         selection = 0;
         targetScroll(0, false);
-    } else if (utility || toolFocus) {
-        utility = toolFocus = false;
+    } else if (toolFocus || scrollTarget < 0.f) {
+        toolFocus = false;
+        if (scrollTarget < 0.f)
+            targetScroll(0.f);
     } else if (tab != Tab::Deck) {
         const auto position = defaultCatalogPosition();
         if (selection != position.selection || even(scroll) != position.scroll || even(scrollTarget) != position.scroll) {
@@ -3011,12 +3058,12 @@ void DeckUi::activate(Action action, int data)
             closeInput(false);
         toolFocus = false;
         selection = 0;
-        targetScroll(0, false);
+        targetScroll(std::min(0.f, scrollTarget), false);
         break;
     case Action::Grid:
         albumsInGrid = data == 0 ? !albumsInGrid : data > 0;
         selection = 0;
-        targetScroll(0, false);
+        targetScroll(std::min(0.f, scrollTarget), false);
         break;
     case Action::Order: openSheet(Sheet::Order); break;
     case Action::NewPlaylist:
@@ -3094,7 +3141,7 @@ void DeckUi::activate(Action action, int data)
         } else if (key->action == "clear") {
             (input == Input::Playlist ? playlistName : query).clear();
             selection = 0;
-            targetScroll(0, false);
+            targetScroll(input == Input::Search ? catalogScrollStart() : 0.f, false);
         } else if (key->action == "done") {
             closeInput(true);
         } else {
@@ -3169,7 +3216,7 @@ void DeckUi::activate(Action action, int data)
             sortFields[static_cast<int>(tab)] = sortField;
             sortDirections[static_cast<int>(tab)] = ascending;
             selection = 0;
-            targetScroll(0, false);
+            targetScroll(std::min(0.f, scrollTarget), false);
             break;
         }
         case Sheet::Playlist:
@@ -3259,7 +3306,7 @@ void DeckUi::eraseCharacter()
     field.erase(start);
     rowsValid = false;
     selection = 0;
-    targetScroll(0, false);
+    targetScroll(input == Input::Search ? catalogScrollStart() : 0.f, false);
 }
 
 void DeckUi::text(std::string_view value, bool physicalKeyboard)
@@ -3274,30 +3321,39 @@ void DeckUi::text(std::string_view value, bool physicalKeyboard)
         field.append(value);
     rowsValid = false;
     selection = 0;
-    targetScroll(0, false);
+    targetScroll(input == Input::Search ? catalogScrollStart() : 0.f, false);
 }
 
 void DeckUi::analog(float x, float y)
 {
+    const bool wasScrolling = std::abs(analogY) > stickDeadZone;
     analogX = std::clamp(x, -1.f, 1.f);
     analogY = std::clamp(y, -1.f, 1.f);
+    if (wasScrolling && std::abs(analogY) <= stickDeadZone && sheet == Sheet::None &&
+        !textInput() && !listPointer && (!pressed || pressed->action != Action::Rail))
+        settleCatalogToolbar();
 }
 
 void DeckUi::pointer(float x, float y, int phase)
 {
     if (displaysOff() || showKeys)
         return;
+    const bool scrollToolbar = catalogScrollStart() < 0.f;
     if (phase == 0) {
         pressed.reset();
         dragging = held = false;
         tabSliding = tabSlideMoved = tabSlideCommitted = false;
-        listPointer = sheet == Sheet::None && tab != Tab::Deck && !textInput() && inside(listBox, x, y);
+        const Rect dragBox = scrollToolbar ? Rect{listBox.x, catalogTop, fullPanel.w - listBox.x,
+                                                catalogBottom - catalogTop} : listBox;
+        listPointer = sheet == Sheet::None && tab != Tab::Deck && !textInput() && inside(dragBox, x, y);
         settingsPointer = sheet == Sheet::Settings && inside(settingsBox, x, y);
         sheetListPointer = (sheet == Sheet::Info || sheet == Sheet::Output) && inside(sheetListBox, x, y);
         pressTime = 0;
         pointerStartX = pointerLastX = x;
         pointerStartY = pointerLastY = y;
         keypad = false;
+        if (scrollToolbar && listPointer)
+            targetScroll(scroll, false);
 
         const auto match = std::find_if(hits.rbegin(), hits.rend(), [=](const Hit& hit) {
             return inside(hit.box, x, y);
@@ -3317,6 +3373,8 @@ void DeckUi::pointer(float x, float y, int phase)
             } else if (match->action == Action::Scrub || match->action == Action::Volume || match->action == Action::Brightness) {
                 scrubPosition(match->action, x);
             } else if (match->action == Action::Rail) {
+                if (scrollToolbar && catalogRailLimit > 0.f)
+                    railToolbarHeight = match->box.y - catalogTop;
                 scrubRail(y);
             } else if (match->action == Action::SettingsRail) {
                 scrubSettingsRail(y);
@@ -3371,6 +3429,7 @@ void DeckUi::pointer(float x, float y, int phase)
             return;
         }
 
+        const bool dragFromToolbar = scrollToolbar && listPointer && (dragging || pointerStartY < listBox.y);
         if (pressed && (pressed->action == Action::Volume || pressed->action == Action::Scrub || pressed->action == Action::Brightness)) {
             scrubPosition(pressed->action, x);
         } else if (pressed && pressed->action == Action::Rail) {
@@ -3388,23 +3447,21 @@ void DeckUi::pointer(float x, float y, int phase)
             dragging = true;
             const int delta = static_cast<int>(std::lround(pointerLastY - y));
             sheetListScroll = std::clamp(sheetListScroll + delta, 0.f, sheetListLimit);
-        } else if (((pressed && pressed->action == Action::Row) || (!pressed && listPointer)) &&
+        } else if (((pressed && pressed->action == Action::Row) || (!pressed && listPointer) || dragFromToolbar) &&
                    (dragging || std::abs(y - pointerStartY) > 12)) {
             dragging = true;
-            const float dy = y - pointerLastY;
-            if (scroll <= 0 && dy > 0 && details.empty() && tab != Tab::Queue) {
-                utility = true;
-            } else if (scroll <= 0 && dy < 0 && utility && query.empty()) {
-                utility = toolFocus = false;
-            } else {
-                targetScroll(scroll - dy, false);
-            }
+            const float delta = pointerLastY - y;
+            if (scrollToolbar && railToolbarHeight > 0.f)
+                railToolbarHeight = std::clamp(railToolbarHeight - delta, 0.f, catalogToolbarHeight);
+            targetScroll(scroll + delta, false);
         }
         pointerLastX = x;
         pointerLastY = y;
         return;
     }
 
+    if (scrollToolbar && (listPointer || (pressed && pressed->action == Action::Rail)))
+        finishCatalogPointerScroll();
     listPointer = settingsPointer = sheetListPointer = false;
     if (tabSliding) {
         tabSliding = false;
@@ -3504,17 +3561,14 @@ void DeckUi::wheel(float direction)
         return;
     if (tab == Tab::Queue && direction != 0)
         keypad = false;
-    if (direction > 0 && scroll <= 0 && details.empty() && tab != Tab::Queue) {
-        utility = true;
-    } else if (direction < 0 && utility && query.empty()) {
-        utility = toolFocus = false;
-    } else {
-        targetScroll(scrollTarget - direction * 96);
-    }
+    targetScroll(scrollTarget - direction * 96);
+    settleToolbarAfterWheel = catalogScrollStart() < 0.f;
 }
 
 void DeckUi::cancelInput()
 {
+    if (catalogScrollStart() < 0.f && (listPointer || (pressed && pressed->action == Action::Rail)))
+        finishCatalogPointerScroll();
     armedBluetoothDevice.clear();
     pressed.reset();
     heldKeys.clear();
@@ -3532,7 +3586,8 @@ void DeckUi::libraryKey(SDL_Keycode value)
 {
     const auto& entries = rows();
     const bool detail = !details.empty();
-    const bool rootUtility = !detail && tab != Tab::Queue;
+    const float scrollStart = catalogScrollStart();
+    const bool rootUtility = scrollStart < 0.f;
     const bool fullSearch = rootUtility && (!query.empty() || input == Input::Search);
     if (toolFocus) {
         const int upper = detail ? 2 : fullSearch ? 1 : tab == Tab::Albums ? 5 : tab == Tab::Playlists ? 1 : 3;
@@ -3543,7 +3598,8 @@ void DeckUi::libraryKey(SDL_Keycode value)
             toolSelection = next;
         } else if (value == SDLK_DOWN) {
             toolFocus = false;
-            if (query.empty()) utility = false;
+            if (rootUtility && query.empty())
+                targetScroll(0.f);
         } else if (value == SDLK_UP) {
             player.chime("bump");
         } else if (confirm(value)) {
@@ -3631,8 +3687,7 @@ void DeckUi::libraryKey(SDL_Keycode value)
     if (value == SDLK_UP && (count == 0 || selection < columns) && (detail || rootUtility)) {
         toolFocus = true;
         toolSelection = detail ? 1 : fullSearch ? 0 : tab == Tab::Playlists ? 0 : 2;
-        utility = rootUtility;
-        if (detail) targetScroll(0);
+        targetScroll(scrollStart);
         return;
     }
     const float nomRowH = entries.empty() ? listRowHeight + listRowGap : entries[0].box.h + listRowGap;
@@ -3646,8 +3701,6 @@ void DeckUi::libraryKey(SDL_Keycode value)
     if ((value == SDLK_UP || value == SDLK_DOWN || value == SDLK_LEFT || value == SDLK_RIGHT) && clamped == selection)
         player.chime("bump");
     selection = clamped;
-    if (rootUtility && utility && query.empty() && selection >= columns)
-        utility = false;
     keepSelectedVisible();
 }
 
@@ -4371,7 +4424,6 @@ void DeckUi::configureSnapshot(int preset)
     player.sfx = false;
     cancelInput();
     keyboardHeight = 0.f;
-    utilityAnim = 0.f;
     searchAnim = 0.f;
     catBtnAnim = {};
     detailBtnAnim = {};
@@ -4394,17 +4446,16 @@ void DeckUi::configureSnapshot(int preset)
     switch (preset) {
     case 1: // ALBUMS + -1 Utility Bar revealed with Play focused (expanded label!)
         setTab(1);
-        utility = true;
         toolFocus = true;
         toolSelection = 2; // Play
-        utilityAnim = 1.f;
+        targetScroll(catalogScrollStart(), false);
         catBtnAnim[1] = 1.f;
         break;
     case 2: // ALBUMS + Search expanded 100% + OSK open
         setTab(1);
         openInput(Input::Search);
         keypad = true;
-        utilityAnim = 1.f;
+        targetScroll(catalogScrollStart(), false);
         searchAnim = 1.f;
         keyboardHeight = 280.f;
         break;
@@ -4463,6 +4514,9 @@ void DeckUi::configureSnapshot(int preset)
         openSheet(Sheet::Settings);
         keypad = true;
         sheetSelection = TimeFormatRow;
+        keepSettingsVisible();
+        settingsScroll = settingsScrollTarget;
+        settingsScrollTime = 1.f;
         break;
     case 13: // DECK SETTINGS (Lid Close at the bottom)
         setTab(0);

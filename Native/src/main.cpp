@@ -1,5 +1,6 @@
 #include "studio.hpp"
 #include "mpris.hpp"
+#include "startup.hpp"
 #include "wifi.hpp"
 
 #include <SDL3/SDL_main.h>
@@ -129,7 +130,7 @@ class Window {
 public:
     enum class Pane { Both, Upper, Lower };
 
-    Window(const std::filesystem::path& fontPath, CoverLoader& covers, Pane pane, SDL_DisplayID display, bool fullscreen)
+    Window(Pane pane, SDL_DisplayID display, bool fullscreen)
         : kind(pane)
     {
         SDL_Rect displayRect{};
@@ -161,6 +162,12 @@ public:
             return;
         if (pane != Pane::Upper)
             SDL_SetRenderVSync(renderer, 1);
+    }
+
+    bool prepareUi(const std::filesystem::path& fontPath, CoverLoader& covers)
+    {
+        if (!renderer)
+            return false;
         draw = std::make_unique<Draw>(renderer, fontPath, covers);
         if (kind != Pane::Lower) {
             top = surface();
@@ -170,6 +177,7 @@ public:
         }
         if (kind != Pane::Upper)
             bottom = surface();
+        return (kind == Pane::Lower || (top && fade)) && (kind == Pane::Upper || bottom);
     }
 
     ~Window()
@@ -179,11 +187,6 @@ public:
             if (texture) SDL_DestroyTexture(texture);
         if (renderer) SDL_DestroyRenderer(renderer);
         if (window) SDL_DestroyWindow(window);
-    }
-
-    bool ready() const
-    {
-        return renderer && (kind == Pane::Lower || (top && fade)) && (kind == Pane::Upper || bottom);
     }
 
     WebDebugState::Window debugState() const
@@ -201,13 +204,24 @@ public:
     Studio studio;
     bool pointerDown = false;
 
-    void render(DeckUi& ui)
+    bool presentStartup(StartupScreen& startup)
+    {
+        return renderer && startup.present(renderer);
+    }
+
+    bool blankForStartup()
+    {
+        return renderer && SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) &&
+               SDL_RenderClear(renderer) && SDL_RenderPresent(renderer);
+    }
+
+    bool render(DeckUi& ui)
     {
         int width = 0, height = 0, pixelWidth = 0, pixelHeight = 0;
         SDL_GetWindowSize(window, &width, &height);
         SDL_GetRenderOutputSize(renderer, &pixelWidth, &pixelHeight);
         if (width <= 0 || height <= 0)
-            return;
+            return false;
         draw->beginFrame();
         const float pixelRatio = static_cast<float>(pixelWidth) / width;
         if (top) {
@@ -239,7 +253,7 @@ public:
             SDL_SetTextureScaleMode(panel, integerScale ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
             draw->texture(panel, placement);
         }
-        SDL_RenderPresent(renderer);
+        return SDL_RenderPresent(renderer);
     }
 
 private:
@@ -504,7 +518,7 @@ struct LibraryConfigResult {
 };
 
 int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
-        std::filesystem::path musicPath)
+        std::filesystem::path musicPath, bool showStartup)
 {
     const char* base = SDL_GetBasePath();
     if (!base) {
@@ -513,6 +527,86 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     }
     const auto fonts = std::filesystem::path(base) / "fonts";
     DebugLog debugLog(WebConfig::supported());
+    CoverLoader covers;
+    std::vector<std::unique_ptr<Window>> windows;
+    std::optional<StartupScreen> startup;
+    const auto addWindow = [&](Window::Pane pane, SDL_DisplayID display, bool fullscreen) {
+        auto& window = windows.emplace_back(std::make_unique<Window>(pane, display, fullscreen));
+        if (startup && pane != Window::Pane::Lower && window->presentStartup(*startup))
+            SDL_Log("DeckDS startup screen presented at %llu ms", static_cast<unsigned long long>(SDL_GetTicks()));
+    };
+    const auto openWindows = [&] {
+        const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+        if (separate) {
+            int count = 0;
+            SDL_DisplayID* displays = SDL_GetDisplays(&count);
+            if (kiosk && count < 2) {
+                SDL_free(displays);
+                SDL_Log("Two displays are required for kiosk mode");
+                return false;
+            }
+            SDL_DisplayID upper = count > 0 ? displays[0] : primary;
+            SDL_DisplayID lower = count > 1 ? displays[1] : primary;
+            if (swapDisplays)
+                std::swap(upper, lower);
+            addWindow(Window::Pane::Upper, upper, kiosk);
+            addWindow(Window::Pane::Lower, lower, kiosk);
+            SDL_free(displays);
+            if (!kiosk && count < 2 && windows.front()->window && windows.back()->window) {
+                int x = 0, y = 0;
+                SDL_GetWindowPosition(windows.front()->window, &x, &y);
+                SDL_SetWindowPosition(windows.front()->window, std::max(0, x - 184), std::max(0, y - 54));
+                SDL_SetWindowPosition(windows.back()->window, std::max(0, x + 184), std::max(0, y + 54));
+            }
+        } else {
+            addWindow(Window::Pane::Both, primary, false);
+        }
+        return true;
+    };
+    const auto prepareUi = [&] {
+        for (const auto& view : windows) {
+            if (!view->prepareUi(fonts, covers)) {
+                SDL_Log("Cannot initialize a DeckDS window: %s", SDL_GetError());
+                return false;
+            }
+        }
+        return true;
+    };
+    using Step = StartupScreen::Step;
+    using Status = StartupScreen::Status;
+    const auto bootStatus = [&](Step step, Status status, std::string text = {}) {
+        if (startup)
+            startup->set(step, status, std::move(text));
+    };
+    const auto presentBoot = [&] {
+        return startup && windows.front()->presentStartup(*startup);
+    };
+    if (showStartup) {
+        if (kiosk)
+            SDL_HideCursor();
+        // Paint as soon as the upper output is acquired, before setting up the other pane.
+        startup.emplace();
+        if (!openWindows())
+            return 1;
+        const bool upperReady = startup->frames() != 0;
+        const bool lowerReady = windows.size() == 1 || windows.back()->blankForStartup();
+        bootStatus(Step::Display, upperReady && lowerReady ? Status::Ok : Status::Warning,
+                   upperReady && lowerReady ? "" : "WAITING");
+        const std::string_view bluetoothAtLaunch = textOrEmpty(std::getenv("DECKDS_STARTUP_BLUETOOTH"));
+        if (bluetoothAtLaunch == "active")
+            bootStatus(Step::Bluetooth, Status::Ok);
+        else if (bluetoothAtLaunch == "starting")
+            bootStatus(Step::Bluetooth, Status::Checking, "STARTING");
+        bootStatus(Step::Audio, Status::Checking);
+        presentBoot();
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
+            SDL_Log("SDL audio/gamepad initialization failed: %s", SDL_GetError());
+            bootStatus(Step::Audio, Status::Failed);
+            presentBoot();
+            return 1;
+        }
+        bootStatus(Step::Audio, Status::Ok);
+    }
     DeckUi app;
     std::error_code boardError;
     const bool nibosShortcuts = kiosk && std::filesystem::exists("/usr/lib/nibos/board.conf", boardError);
@@ -522,6 +616,11 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     }
     WebConfig web;
     MprisPlayer mpris(app);
+#if defined(DECKDS_BLUEZ)
+    bootStatus(Step::Media, Status::Checking, "STARTING");
+#else
+    bootStatus(Step::Media, Status::Warning, "UNAVAILABLE");
+#endif
     WebWifiSetup webWifi;
     const auto preferences = previewPreferences();
     const auto otaFile = preferences.empty() ? std::filesystem::path{} : preferences / "ota-url";
@@ -603,22 +702,41 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         return true;
     };
     if (libraryConfig.supported) {
+        Step libraryStep = Step::Folders;
+        bootStatus(libraryStep, Status::Checking);
+        presentBoot();
         try {
             auto explicitRoot = musicPath;
             const bool initializedNamespaces = initializeMusicIndex(database, previousRoot, previousSyncUrl);
             if (!explicitRoot.empty())
                 addMusicFolder(database, explicitRoot, {}, previousSyncUrl);
             setFolders(musicFolders(database));
+            if (app.enabledMusicFolders) {
+                bootStatus(Step::Folders, Status::Ok);
+            } else {
+                bootStatus(Step::Folders, Status::Warning, app.musicFolderSelected ? "DISABLED" : "NONE SET");
+            }
             if (app.musicFolderSelected) {
+                libraryStep = Step::Library;
+                bootStatus(libraryStep, Status::Checking);
+                presentBoot();
                 auto catalog = loadMusicIndex(database);
                 libraryReady = !catalog.files.empty();
                 app.useMediaLibrary(std::move(catalog));
+                bootStatus(libraryStep, Status::Ok, std::to_string(app.player.activeLibrarySize()) + " TRACKS");
+                libraryStep = Step::Playback;
                 aliases = musicIdAliases(database);
-                if (libraryReady && loadSettings() && initializedNamespaces && !savePreviewSettings(settingsPath, previewState()))
+                const bool loaded = libraryReady && loadSettings();
+                if (libraryReady)
+                    bootStatus(libraryStep, loaded ? Status::Ok : Status::Warning, loaded ? "" : "NO SAVED STATE");
+                else
+                    bootStatus(libraryStep, Status::Warning, "LIBRARY EMPTY");
+                if (loaded && initializedNamespaces && !savePreviewSettings(settingsPath, previewState()))
                     libraryConfig.error = "Library namespaces initialized. DeckDS could not save the playback settings.";
                 startMusicScan();
             }
         } catch (const std::exception& error) {
+            bootStatus(libraryStep, Status::Failed);
             libraryConfig.error = error.what();
             libraryMessage = "Unable to open the music library.";
             SDL_Log("Unable to open the music library: %s", error.what());
@@ -626,7 +744,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     }
     if (!app.musicFolderSelected && !bluetoothDemo && !preferences.empty()) {
         settingsPath = preferences / "preview.conf";
-        loadSettings();
+        const bool loaded = loadSettings();
+        bootStatus(Step::Playback, loaded ? Status::Ok : Status::Warning, loaded ? "" : "NO SAVED STATE");
     }
     if (bluetoothDemo)
         app.useBluetoothFixture();
@@ -736,38 +855,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             return result;
         });
     };
-    CoverLoader covers;
-    std::vector<std::unique_ptr<Window>> windows;
-    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
-    if (separate) {
-        int count = 0;
-        SDL_DisplayID* displays = SDL_GetDisplays(&count);
-        if (kiosk && count < 2) {
-            SDL_free(displays);
-            SDL_Log("Two displays are required for kiosk mode");
-            return 1;
-        }
-        SDL_DisplayID upper = count > 0 ? displays[0] : primary;
-        SDL_DisplayID lower = count > 1 ? displays[1] : primary;
-        if (swapDisplays)
-            std::swap(upper, lower);
-        windows.push_back(std::make_unique<Window>(fonts, covers, Window::Pane::Upper, upper, kiosk));
-        windows.push_back(std::make_unique<Window>(fonts, covers, Window::Pane::Lower, lower, kiosk));
-        SDL_free(displays);
-        if (!kiosk && count < 2 && windows.front()->window && windows.back()->window) {
-            int x = 0, y = 0;
-            SDL_GetWindowPosition(windows.front()->window, &x, &y);
-            SDL_SetWindowPosition(windows.front()->window, std::max(0, x - 184), std::max(0, y - 54));
-            SDL_SetWindowPosition(windows.back()->window, std::max(0, x + 184), std::max(0, y + 54));
-        }
-    } else {
-        windows.push_back(std::make_unique<Window>(fonts, covers, Window::Pane::Both, primary, false));
-    }
-    for (const auto& view : windows)
-        if (!view->ready()) {
-            SDL_Log("Cannot initialize a DeckDS window: %s", SDL_GetError());
-            return 1;
-        }
+    if ((!showStartup && !openWindows()) || !prepareUi())
+        return 1;
     auto* textWindow = windows.back()->window;
     const auto picker = std::make_shared<FolderPicker>();
     bool choosingMusicFolder = false;
@@ -805,12 +894,22 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         return state;
     };
     app.refreshBluetoothDevices();
+    if (startup) {
+        const auto ip = startupNetworkAddress();
+        bootStatus(Step::Network, ip.empty() ? Status::Warning : Status::Ok, ip.empty() ? "NO IPV4" : ip);
+    }
     if (WebConfig::supported()) {
+        bootStatus(Step::Web, Status::Checking);
+        presentBoot();
         if (web.start(preferences, webState())) {
+            bootStatus(Step::Web, Status::Ok);
             SDL_Log("Web Config is listening on 0.0.0.0:8080");
         } else {
+            bootStatus(Step::Web, Status::Failed);
             SDL_Log("Web Config: %s", web.error().c_str());
         }
+    } else {
+        bootStatus(Step::Web, Status::Warning, "UNAVAILABLE");
     }
     if (kiosk)
         SDL_HideCursor();
@@ -834,6 +933,17 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         for (int i = 0; i < count; ++i)
             openPad(ids[i]);
         SDL_free(ids);
+    }
+    unsigned startupFrames = 0;
+    if (startup) {
+        bootStatus(Step::Gamepad, gamepads.empty() ? Status::Warning : Status::Ok,
+                   gamepads.empty() ? "NONE FOUND" : "");
+        mpris.update(!libraryJob.valid());
+        if (mpris.ready())
+            bootStatus(Step::Media, Status::Ok);
+        presentBoot();
+        startupFrames = startup->frames();
+        startup.reset();
     }
 
     bool running = true, enteringText = false;
@@ -989,7 +1099,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         if (now >= nextBatteryPoll) {
             powerState = SDL_GetPowerInfo(nullptr, &batteryPercent);
             app.batteryPercent = powerState == SDL_POWERSTATE_NO_BATTERY ? 100 : batteryPercent;
-            nextBatteryPoll = now + 30'000'000'000ULL;
+            app.batteryCharging = powerState == SDL_POWERSTATE_CHARGING;
+            nextBatteryPoll = now + 1'000'000'000ULL;
         }
         if (kiosk && now >= nextBrightnessPoll) {
             app.refreshHardwareBacklight();
@@ -1290,10 +1401,16 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             web.publishDebug(state);
             nextDebugPublish = now + 1'000'000'000ULL;
         }
+        bool framePresented = true;
         for (const auto& window : windows) {
             if (window->kind == Window::Pane::Both)
                 window->studio.update(app, dt);
-            window->render(app);
+            framePresented = window->render(app) && framePresented;
+        }
+        if (startupFrames && framePresented) {
+            SDL_Log("DeckDS startup handed off after %u presented frames at %llu ms", startupFrames,
+                    static_cast<unsigned long long>(SDL_GetTicks()));
+            startupFrames = 0;
         }
     }
 
@@ -1367,13 +1484,14 @@ int dumpViews(const std::filesystem::path& outDir, bool bluetoothDemo)
 
 int main(int argc, char** argv)
 {
-    bool separate = false, kiosk = false, swapDisplays = false, bluetoothDemo = false;
+    bool separate = false, kiosk = false, swapDisplays = false, bluetoothDemo = false, showStartup = false;
     std::filesystem::path dumpDir, musicPath;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--panels") separate = true;
         else if (arg == "--kiosk") kiosk = separate = true;
         else if (arg == "--swap-displays") swapDisplays = true;
+        else if (arg == "--startup-screen") showStartup = true;
         else if (arg == "--bluetooth-demo") bluetoothDemo = true;
         else if (arg == "--web-config") continue; // Earlier previews required this flag.
         else if (arg == "--music-path" && i + 1 < argc) {
@@ -1385,7 +1503,7 @@ int main(int argc, char** argv)
         }
         else if (arg == "--dump-views" && i + 1 < argc) dumpDir = argv[++i];
         else {
-            std::cout << "Usage: DeckDS [--panels | --kiosk | --dump-views <dir>] [--swap-displays] "
+            std::cout << "Usage: DeckDS [--panels | --kiosk | --dump-views <dir>] [--swap-displays] [--startup-screen] "
                          "[--bluetooth-demo | --music-path <dir>]\n";
             return arg == "--help" ? 0 : 2;
         }
@@ -1401,8 +1519,8 @@ int main(int argc, char** argv)
 
     SDL_SetAppMetadata("DeckDS", "0.1", "org.deckds.native");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
-    const SDL_InitFlags flags = dumpDir.empty() ? (SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)
-                                                : SDL_INIT_VIDEO;
+    const SDL_InitFlags flags = dumpDir.empty() && !showStartup ? (SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)
+                                                               : SDL_INIT_VIDEO;
     if (!SDL_Init(flags)) {
         SDL_Log("SDL initialization failed: %s", SDL_GetError());
         return 1;
@@ -1412,7 +1530,7 @@ int main(int argc, char** argv)
         SDL_Quit();
         return 1;
     }
-    const int result = dumpDir.empty() ? run(separate, kiosk, swapDisplays, bluetoothDemo, musicPath)
+    const int result = dumpDir.empty() ? run(separate, kiosk, swapDisplays, bluetoothDemo, musicPath, showStartup)
                                        : dumpViews(dumpDir, bluetoothDemo);
     TTF_Quit();
     SDL_Quit();

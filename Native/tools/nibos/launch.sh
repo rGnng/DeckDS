@@ -31,21 +31,10 @@ if systemctl is-active --quiet nibos-keys; then
     restore_keys=true
 fi
 
-show_starting_picture() {
-    local attempt
-    for ((attempt = 0; attempt < 5; ++attempt)); do
-        if /usr/lib/nibos/splash --hold "$launcher_dir/starting.pspl"; then
-            return
-        fi
-        sleep .15
-    done
-}
-# The boot splash can still own the displays when the user service first starts.
-if [[ -x /usr/lib/nibos/splash && -r "$launcher_dir/starting.pspl" ]]; then
-    show_starting_picture &
-fi
-
-if ! systemctl is-active --quiet bluetooth.service; then
+if systemctl is-active --quiet bluetooth.service; then
+    export DECKDS_STARTUP_BLUETOOTH=active
+else
+    export DECKDS_STARTUP_BLUETOOTH=starting
     sudo -n systemctl start bluetooth.service &
 fi
 
@@ -53,4 +42,4 @@ if command -v mpris-proxy >/dev/null; then
     systemctl --user start mpris-proxy.service &
 fi
 
-"$player" --kiosk --swap-displays "$@"
+"$player" --kiosk --swap-displays --startup-screen "$@"
