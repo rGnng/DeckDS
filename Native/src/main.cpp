@@ -41,6 +41,33 @@ std::string textOrEmpty(const char* text)
     return text ? text : "";
 }
 
+#ifdef DECKDS_CARPLAY
+struct CarPlayModeResult {
+    std::optional<bool> enabled;
+    bool success = false;
+};
+
+CarPlayModeResult changeCarPlayMode(const std::string& helper, const char* command)
+{
+    const char* args[]{helper.c_str(), command, nullptr};
+    std::unique_ptr<SDL_Process, decltype(&SDL_DestroyProcess)> process(SDL_CreateProcess(args, true),
+                                                                       SDL_DestroyProcess);
+    if (!process) {
+        SDL_Log("CarPlay mode helper could not start: %s", SDL_GetError());
+        return {};
+    }
+    int exitCode = -1;
+    std::unique_ptr<char, decltype(&SDL_free)> output(
+        static_cast<char*>(SDL_ReadProcess(process.get(), nullptr, &exitCode)), SDL_free);
+    const std::string_view mode = output ? output.get() : "";
+    if (mode != "on\n" && mode != "off\n") {
+        SDL_Log("CarPlay mode helper did not report the receiver state (exit %d)", exitCode);
+        return {};
+    }
+    return {mode == "on\n", exitCode == 0};
+}
+#endif
+
 class DebugLog {
 public:
     explicit DebugLog(bool enabled) : enabled(enabled)
@@ -1073,9 +1100,27 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     const auto carAudioFile = preferences.empty() ? std::filesystem::path{} : preferences / "car-audio.conf";
     bool carVolumesLoaded = false;
     const auto configureCarAudio = [&] {
-        if (nibosShortcuts)
+        if (nibosShortcuts && carPlayWindow->carPlay)
             carPlayWindow->carPlay->configureAudio(app.carPlaySpeaker, app.carPlayAudioEnabled,
                 carVolumesLoaded ? std::optional(app.carPlayVolume) : std::nullopt);
+    };
+    const auto setCarPlayEnabled = [&](bool enabled) {
+        if (app.carPlayEnabled == enabled)
+            return;
+        app.carPlayEnabled = enabled;
+        if (enabled) {
+            carPlayWindow->carPlay = std::make_unique<carplayds::Panel>(carPlayFrameEvent);
+            configureCarAudio();
+        } else {
+            if (carPlayVisible())
+                carPlayWindow->toggleCarPlay(app);
+            carPlayWindow->carPlay.reset();
+            app.carPlayConnected = false;
+            if (app.player.callInProgress()) {
+                app.player.pause();
+                app.player.setPhoneCallActive(false);
+            }
+        }
     };
     const auto carAudioSettings = [&] {
         return std::tuple{app.carPlaySpeaker, app.carPlayAudioEnabled, app.carPlayVolume};
@@ -1091,9 +1136,10 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         settings << '\n';
         savePreviewSettings(carAudioFile, settings.str());
     };
+    std::string carPlayModeHelper;
+    std::future<CarPlayModeResult> carPlayModeTask;
     if (carPlayWindow) {
-        app.carPlayEnabled = true;
-        carPlayWindow->carPlay = std::make_unique<carplayds::Panel>(carPlayFrameEvent);
+        app.carPlayAvailable = true;
         if (std::ifstream route(carAudioFile); route) {
             std::string output, audioMode;
             route >> output >> audioMode;
@@ -1111,7 +1157,17 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 }
             }
         }
-        configureCarAudio();
+        if (const auto* helper = std::getenv("CARPLAYDS_MODE_HELPER"); helper && *helper)
+            carPlayModeHelper = helper;
+        else if (nibosShortcuts)
+            carPlayModeHelper = "/usr/local/libexec/carplayds-mode";
+        std::error_code helperError;
+        if (!carPlayModeHelper.empty() && std::filesystem::is_regular_file(carPlayModeHelper, helperError)) {
+            app.carPlaySwitch = DeckUi::CarPlaySwitch::Busy;
+            carPlayModeTask = std::async(std::launch::async, changeCarPlayMode, carPlayModeHelper, "status");
+        } else {
+            setCarPlayEnabled(true);
+        }
     }
     auto savedCarAudio = carAudioSettings();
     Uint64 carAudioSaveDue = 0;
@@ -1121,7 +1177,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     while (running) {
         SDL_Event event;
 #ifdef DECKDS_CARPLAY
-        if (carPlayWindow) {
+        if (carPlayWindow && carPlayWindow->carPlay) {
             if (const auto call = carPlayWindow->carPlay->phoneCallActive())
                 app.player.setPhoneCallActive(*call);
         }
@@ -1138,7 +1194,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         };
         while (pollEvent()) {
             if (carPlayFrameEvent && event.type == carPlayFrameEvent) {
-                carPlayWindow->carPlay->acknowledgeFrameEvent();
+                if (carPlayWindow->carPlay)
+                    carPlayWindow->carPlay->acknowledgeFrameEvent();
                 // Keep the DeckDS update on schedule even when frames arrive in bursts.
                 if (running && !presentedCarPlayEarly && carPlayVisible() && !app.displaysOff() &&
                     SDL_GetTicksNS() < frameDeadline) {
@@ -1182,7 +1239,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 if (physicalBack)
                     lastControllerEvent = WebDebugState::ControllerEvent{"Back", SDL_GetTicks(), down};
 #ifdef DECKDS_CARPLAY
-                if (carPlayWindow && (physicalBack || (carPlayPreview && key == SDLK_F3))) {
+                if (app.canOpenCarPlay() && (physicalBack || (carPlayPreview && key == SDLK_F3))) {
                     if (!event.key.repeat) {
                         if (down)
                             switchPressed = true;
@@ -1345,13 +1402,25 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         bool wantsText = app.textInput();
 #ifdef DECKDS_CARPLAY
         if (carPlayWindow) {
-            if (carPlayWindow->carPlay->takeCarSettingsRequest() && carPlayVisible()) {
+            if (carPlayModeTask.valid() && carPlayModeTask.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                const auto result = carPlayModeTask.get();
+                if (result.enabled)
+                    setCarPlayEnabled(*result.enabled);
+                app.carPlaySwitch = result.success ? DeckUi::CarPlaySwitch::Ready : DeckUi::CarPlaySwitch::Failed;
+            }
+            if (std::exchange(app.carPlayToggleRequested, false) && !carPlayModeTask.valid()) {
+                app.carPlaySwitch = DeckUi::CarPlaySwitch::Busy;
+                switchPressed = false;
+                carPlayModeTask = std::async(std::launch::async, changeCarPlayMode, carPlayModeHelper,
+                                            app.carPlayEnabled ? "off" : "on");
+            }
+            if (carPlayWindow->carPlay && carPlayWindow->carPlay->takeCarSettingsRequest() && carPlayVisible()) {
                 carPlayWindow->toggleCarPlay(app);
                 app.showCarSettings(true);
             }
-            if (std::exchange(app.carPlayResumeRequested, false) && !carPlayVisible())
+            if (std::exchange(app.carPlayResumeRequested, false) && app.canOpenCarPlay() && !carPlayVisible())
                 carPlayWindow->toggleCarPlay(app);
-            if (!carVolumesLoaded && app.carPlayVolume == std::get<2>(savedCarAudio)) {
+            if (carPlayWindow->carPlay && !carVolumesLoaded && app.carPlayVolume == std::get<2>(savedCarAudio)) {
                 if (const auto reported = carPlayWindow->carPlay->reportedAudioVolumes()) {
                     app.carPlayVolume = *reported;
                     std::get<2>(savedCarAudio) = *reported;
@@ -1408,7 +1477,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             nextWifiPoll = now + 3'000'000'000ULL;
         }
 #ifdef DECKDS_CARPLAY
-        if (carPlayWindow && now >= nextCarPlayPoll) {
+        if (carPlayWindow && carPlayWindow->carPlay && now >= nextCarPlayPoll) {
             app.carPlayConnected = carPlayWindow->carPlay->connected();
             nextCarPlayPoll = now + 500'000'000ULL;
         }

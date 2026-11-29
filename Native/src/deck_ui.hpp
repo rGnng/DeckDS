@@ -31,7 +31,11 @@ public:
     bool batteryCharging = false;
     bool wifiConnected = false;
     bool carPlayConnected = false;
+    bool carPlayAvailable = false;
     bool carPlayEnabled = false;
+    enum class CarPlaySwitch { Unmanaged, Ready, Busy, Failed };
+    CarPlaySwitch carPlaySwitch = CarPlaySwitch::Unmanaged;
+    bool carPlayToggleRequested = false;
     bool carPlaySpeaker = true;
     bool carPlayAudioEnabled = true;
     std::array<int, 4> carPlayVolume{95, 95, 95, 95};
@@ -69,6 +73,7 @@ public:
     void cancelInput();
     void showCarSettings(bool fromCarPlay);
     void closeCarSettings();
+    bool canOpenCarPlay() const { return carPlayEnabled && carPlaySwitch != CarPlaySwitch::Busy; }
     bool carSettingsOpenedFromCarPlay() const { return sheet == Sheet::Car && carSettingsFromCarPlay; }
     bool loadPreview(std::istream& settings, const MusicIdAliases& aliases = {});
     void savePreview(std::ostream& settings) const;
@@ -97,7 +102,8 @@ private:
         None, Tab, Settings, Context, Scrub, Previous, Play, Next, Star, Volume, Mute, Output,
         Stage, Shuffle, Repeat, Album, ClearSearch, Search, Grid, Order, NewPlaylist, CreatePlaylist,
         ListPlay, ListShuffle, Row, RowMenu, PlayNext, Back, Rail, SettingsRail, OutputRail, Option, Key,
-        DetailQueue, Brightness, BluetoothUnpair, CarSettings, CarAudio, CarAudioToggle, CarAudioVolume, CarPlay
+        DetailQueue, Brightness, BluetoothUnpair, CarSettings, CarAudio, CarAudioToggle, CarAudioVolume, CarPlay,
+        CarPlayToggle
     };
     enum class Sheet { None, Settings, Track, Info, Order, Output, Playlist, MissingFiles, Car };
     enum class Input { None, Search, Playlist };
