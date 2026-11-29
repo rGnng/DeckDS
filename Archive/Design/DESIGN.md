@@ -1,7 +1,6 @@
 # DECK DS — Complete Product, UI & Native Engineering Handoff Specification
 
-> **For Implementing Agents & Engineers:**  
-> This document is the single source of truth for building the **native `aarch64` Linux** version of **DECK DS**. The interactive prototype in [`Design/`](./) (`index.html`, `styles.css`, `app.js`, `audio-engine.js`, `vfd-icons.js`, `fonts/`) is the **verified visual, layout, icon, sound, and interaction reference** — **do NOT ship web technology (Electron, Chromium, WebKit) on the handheld.**
+> This is the original native handoff for the [archived browser prototype](./index.html). See the [project README](../../README.md) for the current SDL3 app, build instructions, and Web Config.
 
 ---
 

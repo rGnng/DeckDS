@@ -186,6 +186,28 @@ bool DeckUi::textInput() const { return input != Input::None; }
 bool DeckUi::displaysOff() const { return lid || screenOff || poweredOff; }
 float DeckUi::backlight() const { return displaysOff() ? 0.f : .28f + .72f * brightnessLevels[brightness] / 100; }
 
+int DeckUi::brightnessStep() const
+{
+    if (!screenBacklight.available())
+        return brightness;
+    const int percent = screenBacklight.percent();
+    const auto closest = std::ranges::min_element(brightnessLevels, {}, [percent](int level) {
+        return std::abs(level - percent);
+    });
+    return static_cast<int>(closest - brightnessLevels);
+}
+
+bool DeckUi::setBrightness(int step)
+{
+    step = std::clamp(step, 0, static_cast<int>(std::size(brightnessLevels)) - 1);
+    if (screenBacklight.available())
+        return screenBacklight.setPercent(brightnessLevels[step]);
+    if (brightness == step)
+        return false;
+    brightness = step;
+    return true;
+}
+
 std::string DeckUi::clockString() const
 {
     const auto now = std::time(nullptr);
@@ -265,7 +287,21 @@ void DeckUi::update(double dt)
     }
     if (tab == Tab::Queue)
         rows();
-    if (const auto removedIndex = player.update(dt))
+    const auto previousVolume = outputVolume.level();
+    outputVolume.update();
+    const auto hardwareVolume = outputVolume.level();
+    player.useSystemVolume(hardwareVolume.has_value());
+    if (previousVolume && hardwareVolume && previousVolume != hardwareVolume)
+        volumeTime = .9f;
+    if (heldVolumeKey != SDLK_UNKNOWN) {
+        if (tab != Tab::Deck || sheet != Sheet::None || displaysOff() || showKeys || textInput()) {
+            heldVolumeKey = SDLK_UNKNOWN;
+        } else if (const auto now = SDL_GetTicks(); now >= nextVolumeStep) {
+            adjustVolume(heldVolumeKey == SDLK_UP ? 5 : -5);
+            nextVolumeStep = now + 75;
+        }
+    }
+    if (const auto removedIndex = player.update())
         followQueuePlaybackChange(*removedIndex);
     const auto bluetoothState = bluetooth.state();
     const auto deviceCount = bluetooth.devices().size();
@@ -481,7 +517,8 @@ void DeckUi::upper(Draw& d, SDL_Texture* fadeLayer)
     }
     drawTopChrome(d, player, title, clockString(), batteryPercent, wifiConnected, bluetoothConnected(),
                   syncPhase, std::min(1.f, deckProgressTransition), stageCentering);
-    d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
+    if (!screenBacklight.available())
+        d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
 }
 
 void DeckUi::lower(Draw& d)
@@ -508,7 +545,8 @@ void DeckUi::lower(Draw& d)
     }
     if (sheet != Sheet::None)
         overlay(d);
-    d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
+    if (!screenBacklight.available())
+        d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
 }
 
 void DeckUi::hit(Rect r, Action action, int data)
@@ -777,13 +815,14 @@ void DeckUi::transport(Draw& d)
            std::nullopt, std::nullopt, 48, 18);
 
     d.frame({16, 536, 992, 94}, d.vfd() ? 2 : 16, p.card, p.border);
-    const bool isMuted = player.mute || player.volume == 0;
+    const auto volume = volumeState();
+    const bool isMuted = volume.silent();
     button(d, {36, 554, 58, 58}, Action::Mute, 0, isMuted ? "speaker-mute" : "speaker", {},
            false, false, 32, p.elevated);
     button(d, {930, 554, 58, 58}, Action::Output, 0, outputIcons[output], {},
            false, false, 32, p.elevated);
     d.frame(volumeTrack, d.vfd() ? 2 : 12, p.bg, isMuted ? alpha(p.strong, .5f) : p.strong);
-    const int effVol = isMuted ? 0 : player.volume;
+    const int effVol = isMuted ? 0 : volume.percent;
     const float thumb = volumeTrack.x + 22 + even((volumeTrack.w - 44) * effVol / 100.f);
     if (d.vfd()) {
         for (float x = volumeTrack.x + 4; x < volumeTrack.x + volumeTrack.w - 4; x += 8)
@@ -886,10 +925,8 @@ void DeckUi::rebuildCatalogCache() const
             for (const int index : detail.ids)
                 addGroup(index, Tab::Albums);
             cachedArtistAlbumCount = static_cast<int>(cachedRows.size());
-            const int maxSongs = player.hasMediaLibrary() ? static_cast<int>(detail.ids.size())
-                                                          : std::min<int>(60, static_cast<int>(detail.ids.size()));
-            for (int i = 0; i < maxSongs; ++i)
-                addTrack(detail.ids[i], -1, false);
+            for (const int index : detail.ids)
+                addTrack(index, -1, false);
         } else if (detail.source == Tab::Albums) {
             for (const int index : detail.ids)
                 addTrack(index, -1, true);
@@ -1129,7 +1166,7 @@ void DeckUi::drawScrollbar(Draw& d, Rect rail, float pos, float limit, Action ac
             d.label(ticks[i], {rail.x, y, rail.w, 24}, Size::Caption, p.dim, Face::Mono, Align::Center, true);
         }
     }
-    hit(rail, act);
+    hit({rail.x, rail.y, fullPanel.w - rail.x, rail.h}, act);
 }
 
 void DeckUi::catalog(Draw& d)
@@ -1886,7 +1923,7 @@ void DeckUi::overlay(Draw& d)
             d.label(std::to_string(brightnessLevels[i]) + "%", {x - 30, sy + 110, 60, 26},
                     Size::Sub, p.muted, Face::Mono, Align::Center, true);
         }
-        const float thumb = 58 + even(brightness * 832 / 6.f);
+        const float thumb = 58 + even(brightnessStep() * 832 / 6.f);
         d.frame({thumb - 22, sy + 48, 44, 44}, d.vfd() ? 2 : 12, p.accent, p.card);
         hit({38, sy + 44, 872, 54}, Action::Brightness);
 
@@ -2122,27 +2159,10 @@ void DeckUi::overlay(Draw& d)
 
     if (info) {
         struct InfoRow { std::string_view label; std::string value; bool full; bool mono; bool wrap = false; };
-        const bool real = !track->path.empty();
-        double bytes = static_cast<double>(track->bytes);
-        if (!real) {
-            std::string digits;
-            for (const char ch : track->bitrate)
-                if (ch >= '0' && ch <= '9') digits.push_back(ch);
-            const int kbps = digits.empty() ? 1411 : std::max(128, std::stoi(digits));
-            bytes = kbps * 1000.0 / 8.0 * track->duration;
-        }
         char sizeBuf[32];
-        std::snprintf(sizeBuf, sizeof(sizeBuf), "%.1f MB", bytes / (1024.0 * 1024.0));
-        const auto ext = std::string(track->format.substr(0, track->format.find(' ')));
-        std::string lowerExt = ext;
-        for (char& c : lowerExt) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        const std::string depth = real ? (track->bitDepth > 0 ? std::to_string(track->bitDepth) + "-bit" : "")
-                                : track->format.find("24") != std::string_view::npos ? "24-bit"
-                                : track->format.find("16") != std::string_view::npos ? "16-bit" : "Lossy";
-        const std::string codecKind = (real ? track->lossless : lowerExt != "mp3") ? "Lossless" : "Lossy";
-        const std::string filePath = real ? std::string(track->path) : "/mnt/sd2/Music/" + std::string(track->artist) + "/" +
-            std::to_string(track->year) + " - " + std::string(track->album) + "/" +
-            twoDigits(track->number) + " - " + std::string(track->title) + "." + lowerExt;
+        std::snprintf(sizeBuf, sizeof(sizeBuf), "%.1f MB", static_cast<double>(track->bytes) / (1024.0 * 1024.0));
+        const std::string depth = track->bitDepth > 0 ? std::to_string(track->bitDepth) + "-bit" : "";
+        const std::string codecKind = track->lossless ? "Lossless" : "Lossy";
 
         std::vector<InfoRow> specs{
             {"TITLE", std::string(track->title), true, false, true},
@@ -2155,17 +2175,13 @@ void DeckUi::overlay(Draw& d)
             {"FORMAT", std::string(track->format) + " (" + codecKind + ")", false, true},
             {"SAMPLE RATE", std::string(track->rate) + (depth.empty() ? "" : "  " + depth), false, true},
             {"BITRATE", std::string(track->bitrate), false, true},
-            {"CHANNELS", real ? std::to_string(track->channels) : "Stereo (2.0)", false, true},
+            {"CHANNELS", std::to_string(track->channels), false, true},
             {"FILE SIZE", sizeBuf, false, true},
-            {real ? "MODIFIED DATE" : "ADDED DATE", std::string(real ? track->modified : track->added), false, true},
+            {"MODIFIED DATE", std::string(track->modified), false, true},
         };
-        if (!real) {
-            specs.push_back({"REPLAYGAIN", "-5.4 dB (Track) / -4.8 dB (Album)", true, true});
-            specs.push_back({"SIGNAL PATH", "ALSA Direct (Bit-Perfect Hardware Output)", true, false});
-        } else if (track->missing) {
+        if (track->missing)
             specs.push_back({"FILE STATUS", "Missing", true, false});
-        }
-        specs.push_back({"FILE PATH", filePath, true, !real, real});
+        specs.push_back({"FILE PATH", std::string(track->path), true, false, true});
 
         constexpr float lineHeight = 30.f;
         constexpr float fullWidth = 848.f;
@@ -2469,12 +2485,48 @@ void DeckUi::scrubPosition(Action which, float x)
     }
 }
 
+OutputVolume::Level DeckUi::volumeState() const
+{
+    return outputVolume.level().value_or(OutputVolume::Level{player.volume, player.mute});
+}
+
 void DeckUi::setVolume(int value)
 {
-    player.volume = std::clamp(value, 0, 100);
+    const int percent = std::clamp(value, 0, 100);
+    if (outputVolume.level()) {
+        outputVolume.setPercent(percent);
+    } else {
+        player.volume = percent;
+        if (percent > 0)
+            lastNonZeroVolume = percent;
+        player.mute = percent == 0;
+    }
+    volumeTime = .9f;
+}
+
+void DeckUi::adjustVolume(int delta)
+{
+    if (const auto hardware = outputVolume.level()) {
+        setVolume(hardware->percent + delta);
+        return;
+    }
+    player.adjustVolume(delta);
     if (player.volume > 0)
         lastNonZeroVolume = player.volume;
-    player.mute = player.volume == 0;
+    volumeTime = .9f;
+}
+
+void DeckUi::setMuted(bool mute)
+{
+    if (outputVolume.level()) {
+        outputVolume.setMuted(mute);
+    } else {
+        player.mute = mute;
+        if (mute)
+            lastNonZeroVolume = player.volume;
+        else if (player.volume == 0)
+            player.volume = lastNonZeroVolume > 0 ? lastNonZeroVolume : 76;
+    }
     volumeTime = .9f;
 }
 
@@ -2881,15 +2933,7 @@ void DeckUi::activate(Action action, int data)
         }
         break;
     case Action::Mute:
-        if (player.mute || player.volume == 0) {
-            player.mute = false;
-            if (player.volume == 0)
-                player.volume = lastNonZeroVolume > 0 ? lastNonZeroVolume : 76;
-        } else {
-            lastNonZeroVolume = player.volume;
-            player.mute = true;
-        }
-        volumeTime = .9f;
+        setMuted(!volumeState().silent());
         break;
     case Action::Output: openSheet(Sheet::Output); break;
     case Action::BluetoothUnpair: {
@@ -2955,10 +2999,8 @@ void DeckUi::activate(Action action, int data)
         break;
     case Action::Back: back(); return;
     case Action::Brightness:
-        if (std::clamp(data, 0, 6) != brightness) {
-            brightness = std::clamp(data, 0, 6);
+        if (setBrightness(data))
             player.chime("tick");
-        }
         break;
     case Action::Row: selection = data; selectRow(data); return;
     case Action::PlayNext:
@@ -3194,24 +3236,6 @@ void DeckUi::analog(float x, float y)
 {
     analogX = std::clamp(x, -1.f, 1.f);
     analogY = std::clamp(y, -1.f, 1.f);
-}
-
-void DeckUi::toggleLibrary()
-{
-    if (player.hasMediaLibrary())
-        return;
-    player.largeLibrary = !player.largeLibrary;
-    rowsValid = false;
-    for (auto& detail : details)
-        std::erase_if(detail.row.ids, [&](int i) { return i >= player.librarySize(); });
-    if (!details.empty() && details.back().row.ids.empty()) {
-        const auto parent = std::move(details.front().parent);
-        details.clear();
-        restoreCatalogPosition(parent);
-        return;
-    }
-    selection = 0;
-    targetScroll(0, false);
 }
 
 void DeckUi::pointer(float x, float y, int phase)
@@ -3450,6 +3474,7 @@ void DeckUi::cancelInput()
     pressed.reset();
     heldKeys.clear();
     heldKeyUi.clear();
+    heldVolumeKey = SDLK_UNKNOWN;
     tabSliding = tabSlideMoved = tabSlideCommitted = false;
     seekDirection = 0;
     analogX = analogY = 0;
@@ -3604,9 +3629,9 @@ void DeckUi::sheetKey(SDL_Keycode value)
         if (value == SDLK_LEFT || value == SDLK_RIGHT || confirm(value)) {
             const int delta = value == SDLK_LEFT ? -1 : 1;
             if (sheetSelection == BrightnessRow && !confirm(value)) {
-                const int prev = brightness;
-                activate(Action::Brightness, brightness + delta);
-                if (brightness == prev) player.chime("bump");
+                const int prev = brightnessStep();
+                activate(Action::Brightness, prev + delta);
+                if (brightnessStep() == prev) player.chime("bump");
             } else if (sheetSelection == TimeFormatRow) {
                 activate(Action::Option, confirm(value) ? (clock24h ? 50 : 51) : (delta < 0 ? 50 : 51));
 #if DECKDS_ENABLE_SET_CLOCK
@@ -3710,6 +3735,8 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         return;
     }
     if (!down) {
+        if (controller && value == heldVolumeKey)
+            heldVolumeKey = SDLK_UNKNOWN;
         if (const auto uiIt = heldKeyUi.find(rawKey); uiIt != heldKeyUi.end()) {
             lastAction = uiIt->second.first;
             lastData = uiIt->second.second;
@@ -3788,11 +3815,11 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
     if (poweredOff)
         return;
     if (value == SDLK_VOLUMEUP || value == SDLK_VOLUMEDOWN) {
+        if (outputVolume.level())
+            return;
         if (repeated) player.chime("tick");
         else beginTwoStep({});
-        player.adjustVolume(value == SDLK_VOLUMEUP ? 5 : -5);
-        if (player.volume > 0) lastNonZeroVolume = player.volume;
-        volumeTime = .9f;
+        adjustVolume(value == SDLK_VOLUMEUP ? 5 : -5);
         return;
     }
     if (displaysOff() && value != SDLK_SPACE && value != SDLK_LEFTBRACKET && value != SDLK_RIGHTBRACKET)
@@ -3893,9 +3920,13 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
     }
     if (value == SDLK_LEFTBRACKET && !repeated) { holdAction({}, Action::Previous); return; }
     if (value == SDLK_RIGHTBRACKET && !repeated) { holdAction({}, Action::Next); return; }
-    if (value == SDLK_H && !repeated) {
-        beginTwoStep("confirm", Action::Album, player.current, [this, index = player.current] {
-            details.empty() ? openAlbum(index) : setTab(0);
+    const bool albumShortcut = controller && value == SDLK_AC_BACK;
+    if ((value == SDLK_H || albumShortcut) && !repeated) {
+        beginTwoStep("confirm", Action::Album, player.current, [this, index = player.current, albumShortcut] {
+            if (albumShortcut || details.empty())
+                openAlbum(index);
+            else
+                setTab(0);
         });
         return;
     }
@@ -4045,11 +4076,13 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         return;
     }
     if (value == SDLK_UP || value == SDLK_DOWN) {
+        if (controller && !repeated) {
+            heldVolumeKey = value;
+            nextVolumeStep = SDL_GetTicks() + 225;
+        }
         if (repeated) player.chime("tick");
         else beginTwoStep({});
-        player.adjustVolume(value == SDLK_UP ? 5 : -5);
-        if (player.volume > 0) lastNonZeroVolume = player.volume;
-        volumeTime = .9f;
+        adjustVolume(value == SDLK_UP ? 5 : -5);
     } else if ((value == SDLK_LEFT || value == SDLK_RIGHT) && !repeated) {
         beginTwoStep({}, value == SDLK_LEFT ? Action::Previous : Action::Next, 0);
         seekDirection = value == SDLK_LEFT ? -1 : 1;
@@ -4057,24 +4090,6 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
     } else if (confirm(value) && !repeated) {
         holdAction(voiceFor(Action::Play), Action::Play);
     }
-}
-
-void DeckUi::useLongMetadataFixture()
-{
-    auto& track = player.tracks.front();
-    track.title = "真夜中の電波 — The Last Train Home Through the Sleeping City, "
-                  "Across the River and Past the Streetlights (Unabridged Late Night Recording)";
-    track.artist = "A Midnight Collective 夜の音楽隊 with the Full Metropolitan Chamber Ensemble, "
-                   "the Station Choir and Guest Musicians from the Riverside Sessions";
-    track.album = "深夜放送の記録 — Notes from the Midnight Radio Sessions, Volume Three: "
-                  "The Complete Broadcast Recordings with Rehearsals and Alternate Takes";
-    track.added = "2099-01-01";
-    player.stars.front() = true;
-    player.played = {2, 3};
-    player.history = player.played;
-    std::erase(player.queue, 2);
-    std::erase(player.queue, 3);
-    rowsValid = false;
 }
 
 void DeckUi::useMediaLibrary(MediaLibrary library)
@@ -4172,7 +4187,7 @@ void DeckUi::useBluetoothFixture()
 
 WebSettings DeckUi::webSettings() const
 {
-    return {static_cast<int>(theme), brightness, clock24h, player.sfx, pocket, currentAccent(),
+    return {static_cast<int>(theme), brightnessStep(), clock24h, player.sfx, pocket, currentAccent(),
             player.sfxVolume, player.sfxSpeaker};
 }
 
@@ -4180,7 +4195,7 @@ void DeckUi::setWebSetting(WebSetting setting, int value, int settingTheme)
 {
     switch (setting) {
     case WebSetting::Theme: theme = static_cast<Theme>(value); break;
-    case WebSetting::Brightness: brightness = value; break;
+    case WebSetting::Brightness: setBrightness(value); break;
     case WebSetting::Clock: clock24h = value != 0; break;
     case WebSetting::Sfx: player.sfx = value != 0; break;
     case WebSetting::Lid: pocket = value != 0; break;
@@ -4260,11 +4275,12 @@ WebConfigState::Playback DeckUi::webPlayback() const
         state.durationMs = static_cast<int64_t>(duration) * 1000;
         state.positionMs = std::llround(std::clamp(player.seconds, 0.0, static_cast<double>(duration)) * 1000);
     }
-    state.volume = player.volume;
+    const auto volume = volumeState();
+    state.volume = volume.percent;
     state.queued = player.queue.size();
     state.available = !poweredOff;
     state.playing = player.playing;
-    state.muted = player.mute || player.volume == 0;
+    state.muted = volume.silent();
     state.canPlay = track || !player.queue.empty() || !player.played.empty() || !player.history.empty();
     state.canPrevious = track || !player.history.empty();
     state.canNext = track || !player.queue.empty() || (player.repeat == 1 && !player.history.empty());
@@ -4292,7 +4308,7 @@ void DeckUi::applyWebPlayback(const WebPlaybackCommand& command)
         setVolume(static_cast<int>(command.value));
         break;
     case WebAction::Mute:
-        if ((player.mute || player.volume == 0) != (command.value != 0))
+        if (volumeState().silent() != (command.value != 0))
             activate(Action::Mute, 0);
         break;
     }
@@ -4324,10 +4340,6 @@ void DeckUi::configureSnapshot(int preset)
         tabWidths[i] = (i == 0 ? 260.f : 108.f);
 
     switch (preset) {
-    case 0: // DECK + Japanese track on Top Cover!
-        player.current = 9; // 真夜中の真空管 — 高橋コウジ — 深夜蛍光管セッション
-        player.stars[9] = true;
-        break;
     case 1: // ALBUMS + -1 Utility Bar revealed with Play focused (expanded label!)
         setTab(1);
         utility = true;
@@ -4344,9 +4356,8 @@ void DeckUi::configureSnapshot(int preset)
         searchAnim = 1.f;
         keyboardHeight = 280.f;
         break;
-    case 3: // SONGS list (starred icon hugging title + Artist — Album subtitle, NO date + Japanese rows!)
+    case 3: // Songs list
         setTab(4);
-        player.stars[9] = true;
         selection = 1;
         keypad = true;
         break;
@@ -4364,25 +4375,14 @@ void DeckUi::configureSnapshot(int preset)
         openSheet(Sheet::Order);
         keypad = true;
         break;
-    case 6: // ARTIST DETAIL (2-col Albums + 1-col Songs + Detail Header with Play expanded!)
+    case 6:
         setTab(2);
-        rows();
-        selectRow(0);
-        toolFocus = true;
-        toolSelection = 1;
-        detailBtnAnim[1] = 1.f;
         break;
-    case 7: // PLAYLIST DETAIL (full 116px cover rows + badge header)
+    case 7:
         setTab(3);
-        rows();
-        selectRow(1);
-        keypad = true;
         break;
-    case 8: // ADD TO PLAYLIST sheet + inline New Playlist input
-        setTab(4);
-        contextTrack = 0;
-        openSheet(Sheet::Playlist);
-        keypad = true;
+    case 8:
+        setTab(5);
         break;
     case 9: // DECK SETTINGS (Accent Color swatches + SFX Volume + SFX Output)
         setTab(0);
@@ -4392,22 +4392,15 @@ void DeckUi::configureSnapshot(int preset)
         settingsScroll = settingsScrollTarget = settingsRowOffset(AccentRow) - 96.f;
         settingsScrollTime = 1.f;
         break;
-    case 10: // VFD Amber Phosphor Accent + VU Meters + Japanese Track!
+    case 10:
         theme = Theme::Vfd;
         wifiConnected = false;
-        themeAccents[2] = 1; // Amber VFD!
-        player.current = 9;
-        player.playing = true;
-        player.seconds = 42.0;
+        themeAccents[2] = 1;
         stage = 1;
-        meter.update(player, .1);
-        setTab(4);
         break;
-    case 11: // Ceramic Cobalt Accent + Get Info Sheet
+    case 11:
         theme = Theme::Ceramic;
-        themeAccents[1] = 1; // Cobalt!
-        contextTrack = 0;
-        openSheet(Sheet::Info);
+        themeAccents[1] = 1;
         break;
     case 12: // DECK SETTINGS (Time Format, 12h AM/PM in top bar)
         clock24h = false;
@@ -4430,56 +4423,6 @@ void DeckUi::configureSnapshot(int preset)
         break;
     case 14:
         useBluetoothFixture();
-        break;
-    case 15: // Long metadata on Cover and Deck
-        player.seconds = 105;
-        break;
-    case 16:
-    case 17:
-        setTab(1);
-        albumsInGrid = preset == 16;
-        break;
-    case 18:
-        openAlbum(0);
-        break;
-    case 19:
-    case 20: {
-        setTab(2);
-        const auto artists = rows();
-        const auto found = std::ranges::find(artists, player.tracks.front().artist, &Row::title);
-        if (found != artists.end()) {
-            const int index = static_cast<int>(found - artists.begin());
-            if (preset == 20) {
-                selectRow(index);
-            } else {
-                selection = index;
-                keepSelectedVisible();
-                scroll = scrollTarget;
-            }
-        }
-        break;
-    }
-    case 21:
-        setTab(4);
-        break;
-    case 22:
-        setTab(3);
-        selectRow(0); // Starred playlist
-        break;
-    case 23:
-        setTab(5);
-        break;
-    case 24:
-        openContext(0);
-        break;
-    case 25:
-        contextTrack = 0;
-        openSheet(Sheet::Info);
-        break;
-    case 26:
-        theme = Theme::Vfd;
-        stage = 2;
-        player.seconds = 105;
         break;
     default:
         break;

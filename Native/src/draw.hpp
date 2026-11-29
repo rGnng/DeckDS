@@ -39,7 +39,7 @@ std::array<AccentPreset, 4> accentPresets(Theme theme);
 
 class Draw {
 public:
-    Draw(SDL_Renderer* renderer, std::filesystem::path fonts);
+    Draw(SDL_Renderer* renderer, std::filesystem::path fonts, CoverLoader& covers);
     ~Draw();
     Draw(const Draw&) = delete;
     Draw& operator=(const Draw&) = delete;
@@ -50,6 +50,7 @@ public:
     const Palette& p() const { return colors(theme, accentIndex); }
     bool vfd() const { return theme == Theme::Vfd; }
 
+    void beginFrame() { coverUploaded = false; }
     void clear(Color c);
     void rect(Rect r, Color c);
     void round(Rect r, float radius, Color c);
@@ -85,6 +86,7 @@ private:
         Uint64 lastUsed = 0;
     };
     std::filesystem::path fontPath;
+    CoverLoader& covers;
     int maxLabelTextureWidth = 4096;
     std::map<std::tuple<Theme, Face, Size, int>, TTF_Font*> fonts;
     std::map<std::tuple<bool, Size>, TTF_Font*> fallbackFonts;
@@ -94,16 +96,17 @@ private:
     void paint(Color c);
     TTF_Font* font(Face type, Size size, int weight);
     bool appendTextTile(TextImage& image, TTF_Font* font, std::string_view remaining);
-    void artwork(const Track* track, Rect target);
+    void artwork(Rect target);
     SDL_Texture* localCover(const Track& track, int side);
     void roundedTexture(SDL_Texture* texture, Rect area, float corner);
-    std::map<std::tuple<std::string_view, std::array<std::string_view, 3>, Theme, int, int>, SDL_Texture*> artCache;
+    std::map<std::tuple<Theme, int, int>, SDL_Texture*> artCache;
     struct CoverTexture {
         std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> image{nullptr, SDL_DestroyTexture};
         Uint64 used = 0;
     };
-    std::map<std::pair<std::string, int>, CoverTexture> localCovers;
+    std::map<CoverLoader::Key, CoverTexture> localCovers;
     Uint64 coverTick = 0;
+    bool coverUploaded = false;
     std::array<SDL_Texture*, 2> vuDials{};
     SDL_Texture* iconTexture(std::string_view name, int pixels);
 };

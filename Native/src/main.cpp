@@ -128,7 +128,7 @@ class Window {
 public:
     enum class Pane { Both, Upper, Lower };
 
-    Window(const std::filesystem::path& fontPath, Pane pane, SDL_DisplayID display, bool fullscreen)
+    Window(const std::filesystem::path& fontPath, CoverLoader& covers, Pane pane, SDL_DisplayID display, bool fullscreen)
         : kind(pane)
     {
         SDL_Rect displayRect{};
@@ -160,7 +160,7 @@ public:
             return;
         if (pane != Pane::Upper)
             SDL_SetRenderVSync(renderer, 1);
-        draw = std::make_unique<Draw>(renderer, fontPath);
+        draw = std::make_unique<Draw>(renderer, fontPath, covers);
         if (kind != Pane::Lower) {
             top = surface();
             fade = surface();
@@ -207,6 +207,7 @@ public:
         SDL_GetRenderOutputSize(renderer, &pixelWidth, &pixelHeight);
         if (width <= 0 || height <= 0)
             return;
+        draw->beginFrame();
         const float pixelRatio = static_cast<float>(pixelWidth) / width;
         if (top) {
             SDL_SetRenderTarget(renderer, top);
@@ -256,12 +257,23 @@ private:
 
 };
 
+bool isRgDsPlusGamepad(SDL_Gamepad* pad)
+{
+    const char* name = pad ? SDL_GetGamepadName(pad) : nullptr;
+    return name && std::string_view(name) == "Anbernic RG DS+ Gamepad";
+}
+
 SDL_Keycode controllerKey(SDL_Gamepad* pad, Uint8 button)
 {
     if (button == SDL_GAMEPAD_BUTTON_SOUTH || button == SDL_GAMEPAD_BUTTON_EAST ||
         button == SDL_GAMEPAD_BUTTON_WEST || button == SDL_GAMEPAD_BUTTON_NORTH) {
-        const auto label = pad ? SDL_GetGamepadButtonLabel(pad, static_cast<SDL_GamepadButton>(button))
-                               : SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
+        if ((button == SDL_GAMEPAD_BUTTON_EAST || button == SDL_GAMEPAD_BUTTON_SOUTH) && isRgDsPlusGamepad(pad)) {
+            // nibOS's built-in controller needs its A/B actions assigned by position.
+            return button == SDL_GAMEPAD_BUTTON_EAST ? SDLK_RETURN : SDLK_B;
+        }
+        const auto label = pad
+            ? SDL_GetGamepadButtonLabel(pad, static_cast<SDL_GamepadButton>(button))
+            : SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
         switch (label) {
         case SDL_GAMEPAD_BUTTON_LABEL_A: return SDLK_RETURN;
         case SDL_GAMEPAD_BUTTON_LABEL_B: return SDLK_B;
@@ -269,7 +281,7 @@ SDL_Keycode controllerKey(SDL_Gamepad* pad, Uint8 button)
         case SDL_GAMEPAD_BUTTON_LABEL_Y: return SDLK_Y;
         default: break;
         }
-        // Fallback: RG DS Plus / Nintendo physical face layout (East=A, South=B, North=X, West=Y)
+        // Default Nintendo layout when SDL has no button label.
         switch (button) {
         case SDL_GAMEPAD_BUTTON_EAST: return SDLK_RETURN;
         case SDL_GAMEPAD_BUTTON_SOUTH: return SDLK_B;
@@ -287,6 +299,7 @@ SDL_Keycode controllerKey(SDL_Gamepad* pad, Uint8 button)
     case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return SDLK_E;
     case SDL_GAMEPAD_BUTTON_START: return SDLK_SPACE;
     case SDL_GAMEPAD_BUTTON_BACK: return SDLK_S;
+    case SDL_GAMEPAD_BUTTON_GUIDE: return isRgDsPlusGamepad(pad) ? SDLK_G : SDLK_UNKNOWN;
     case SDL_GAMEPAD_BUTTON_MISC1: return SDLK_G;
     case SDL_GAMEPAD_BUTTON_MISC2: return SDLK_H;
     default: return SDLK_UNKNOWN;
@@ -489,7 +502,8 @@ struct LibraryConfigResult {
     bool rescan = false, deleted = false;
 };
 
-int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::filesystem::path musicPath)
+int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
+        std::filesystem::path musicPath)
 {
     const char* base = SDL_GetBasePath();
     if (!base) {
@@ -499,10 +513,14 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
     const auto fonts = std::filesystem::path(base) / "fonts";
     DebugLog debugLog(WebConfig::supported());
     DeckUi app;
+    std::error_code boardError;
+    const bool nibosShortcuts = kiosk && std::filesystem::exists("/usr/lib/nibos/board.conf", boardError);
+    if (kiosk) {
+        app.enableHardwareBacklight();
+        app.enableHardwareVolume();
+    }
     WebConfig web;
     WebWifiSetup webWifi;
-    if (longMetadata)
-        app.useLongMetadataFixture();
     const auto preferences = previewPreferences();
     const auto otaFile = preferences.empty() ? std::filesystem::path{} : preferences / "ota-url";
     const auto syncFile = preferences.empty() ? std::filesystem::path{} : preferences / "library-sync-url";
@@ -518,7 +536,7 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
     std::filesystem::path settingsPath;
     MusicIdAliases aliases;
     WebConfigState::LibraryConfig libraryConfig;
-    libraryConfig.supported = !longMetadata && !bluetoothDemo && mediaSupported() && !database.empty();
+    libraryConfig.supported = !bluetoothDemo && mediaSupported() && !database.empty();
     const auto setFolders = [&](std::vector<MusicFolder> folders) {
         libraryConfig.folders = std::move(folders);
         app.musicFolderSelected = !libraryConfig.folders.empty();
@@ -541,7 +559,7 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
             settings.open(preferences / ("preview-music-" + mediaKey(origin) + ".conf"));
         }
         const bool loaded = app.loadPreview(settings, aliases);
-        if (!loaded && !longMetadata && !app.musicFolderSelected)
+        if (!loaded && !app.musicFolderSelected)
             loadClockSettings(settingsPath.parent_path() / "clock.conf", app);
         return loaded;
     };
@@ -605,7 +623,7 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
         }
     }
     if (!app.musicFolderSelected && !bluetoothDemo && !preferences.empty()) {
-        settingsPath = preferences / (longMetadata ? "preview-long-metadata.conf" : "preview.conf");
+        settingsPath = preferences / "preview.conf";
         loadSettings();
     }
     if (bluetoothDemo)
@@ -716,6 +734,7 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
             return result;
         });
     };
+    CoverLoader covers;
     std::vector<std::unique_ptr<Window>> windows;
     const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
     if (separate) {
@@ -726,8 +745,12 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
             SDL_Log("Two displays are required for kiosk mode");
             return 1;
         }
-        windows.push_back(std::make_unique<Window>(fonts, Window::Pane::Upper, count > 0 ? displays[0] : primary, kiosk));
-        windows.push_back(std::make_unique<Window>(fonts, Window::Pane::Lower, count > 1 ? displays[1] : primary, kiosk));
+        SDL_DisplayID upper = count > 0 ? displays[0] : primary;
+        SDL_DisplayID lower = count > 1 ? displays[1] : primary;
+        if (swapDisplays)
+            std::swap(upper, lower);
+        windows.push_back(std::make_unique<Window>(fonts, covers, Window::Pane::Upper, upper, kiosk));
+        windows.push_back(std::make_unique<Window>(fonts, covers, Window::Pane::Lower, lower, kiosk));
         SDL_free(displays);
         if (!kiosk && count < 2 && windows.front()->window && windows.back()->window) {
             int x = 0, y = 0;
@@ -736,7 +759,7 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
             SDL_SetWindowPosition(windows.back()->window, std::max(0, x + 184), std::max(0, y + 54));
         }
     } else {
-        windows.push_back(std::make_unique<Window>(fonts, Window::Pane::Both, primary, false));
+        windows.push_back(std::make_unique<Window>(fonts, covers, Window::Pane::Both, primary, false));
     }
     for (const auto& view : windows)
         if (!view->ready()) {
@@ -815,6 +838,7 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
     bool triggerLeft = false, triggerRight = false;
     Uint64 tick = SDL_GetTicksNS();
     Uint64 nextBatteryPoll = 0;
+    Uint64 nextBrightnessPoll = 0;
     Uint64 nextWifiPoll = 0;
     constexpr Uint64 saveInterval = 3'000'000'000ULL;
     Uint64 nextSettingsSave = tick + saveInterval;
@@ -840,12 +864,27 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
                 }
                 break;
             case SDL_EVENT_KEY_DOWN:
-            case SDL_EVENT_KEY_UP:
+            case SDL_EVENT_KEY_UP: {
+                const bool down = event.type == SDL_EVENT_KEY_DOWN;
+                auto key = event.key.key;
+                const char* shortcut = nullptr;
+                if (nibosShortcuts) {
+                    if (key == SDLK_AC_BACK || key == SDLK_SLEEP) {
+                        key = SDLK_AC_BACK;
+                        shortcut = "Back";
+                    } else if (key == SDLK_MEDIA_PLAY_PAUSE) {
+                        key = SDLK_SPACE;
+                        shortcut = "Play/Pause";
+                    }
+                }
+                if (shortcut)
+                    lastControllerEvent = WebDebugState::ControllerEvent{shortcut, SDL_GetTicks(), down};
                 for (const auto& view : windows)
                     if (view->kind == Window::Pane::Both)
-                        view->studio.keyVisual(app, event.key.key, event.type == SDL_EVENT_KEY_DOWN);
-                app.key(event.key.key, event.type == SDL_EVENT_KEY_DOWN, event.key.repeat);
+                        view->studio.keyVisual(app, key, down);
+                app.key(key, down, event.key.repeat, shortcut != nullptr);
                 break;
+            }
             case SDL_EVENT_TEXT_INPUT:
                 app.text(event.text.text, true);
                 break;
@@ -950,6 +989,10 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
             app.batteryPercent = powerState == SDL_POWERSTATE_NO_BATTERY ? 100 : batteryPercent;
             nextBatteryPoll = now + 30'000'000'000ULL;
         }
+        if (kiosk && now >= nextBrightnessPoll) {
+            app.refreshHardwareBacklight();
+            nextBrightnessPoll = now + 250'000'000ULL;
+        }
         if (now >= nextWifiPoll) {
             app.wifiConnected = isWifiConnected();
             if (web.running())
@@ -979,6 +1022,7 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
                 case Type::Playback:
                     if (!libraryJob.valid())
                         app.applyWebPlayback(command.playback);
+                    nextWebPublish = 0;
                     break;
                 case Type::OtaUrl:
                     saveWebUrl(ota, otaFile, command.url, "DeckDS could not save the OTA URL.");
@@ -1260,7 +1304,7 @@ int run(bool separate, bool kiosk, bool longMetadata, bool bluetoothDemo, std::f
     }
     return 0;
 }
-int dumpViews(const std::filesystem::path& outDir, bool longMetadata, bool bluetoothDemo)
+int dumpViews(const std::filesystem::path& outDir, bool bluetoothDemo)
 {
     const char* base = SDL_GetBasePath();
     if (!base)
@@ -1281,25 +1325,21 @@ int dumpViews(const std::filesystem::path& outDir, bool longMetadata, bool bluet
         SDL_SetTextureBlendMode(fadeTex, SDL_BLENDMODE_BLEND);
 
     {
-        Draw draw(ren, std::filesystem::path(base) / "fonts");
+        CoverLoader covers;
+        Draw draw(ren, std::filesystem::path(base) / "fonts", covers);
         DeckUi ui;
         const char* names[] = {
-            "00_deck_jp", "01_albums_minus1_play", "02_albums_search_osk", "03_songs_star_nodate",
-            "04_songs_bottom_scroll", "05_order_songs", "06_artist_detail", "07_playlist_detail",
-            "08_playlist_picker", "09_settings_accents_sfx", "10_vfd_amber_vu_jp", "11_ceramic_cobalt_info",
-            "12_settings_clock_12h", "13_settings_lid_close", "14_audio_output_10_devices",
-            "15_long_deck", "16_long_albums_grid", "17_long_albums_list", "18_long_album_detail",
-            "19_long_artists", "20_long_artist_detail", "21_long_songs", "22_long_playlist_detail",
-            "23_long_queue", "24_long_context", "25_long_info", "26_long_vfd_spectrum"
+            "00_deck", "01_albums", "02_albums_search", "03_songs", "04_songs_scroll",
+            "05_order_songs", "06_artists", "07_playlists", "08_queue", "09_settings_accents_sfx",
+            "10_vfd_amber_vu", "11_ceramic_cobalt", "12_settings_clock_12h",
+            "13_settings_lid_close", "14_audio_output_10_devices"
         };
         constexpr int bluetoothView = 14;
-        constexpr int firstLongView = 15;
-        if (longMetadata)
-            ui.useLongMetadataFixture();
-        const int start = bluetoothDemo ? bluetoothView : longMetadata ? firstLongView : 0;
-        const int end = !bluetoothDemo && longMetadata ? static_cast<int>(std::size(names)) : firstLongView;
+        const int start = bluetoothDemo ? bluetoothView : 0;
+        const int end = bluetoothDemo ? bluetoothView + 1 : bluetoothView;
         for (int i = start; i < end; ++i) {
             ui.configureSnapshot(i);
+            draw.beginFrame();
             SDL_SetRenderTarget(ren, topTex);
             ui.upper(draw, fadeTex);
             if (SDL_Surface* sTop = SDL_RenderReadPixels(ren, nullptr)) {
@@ -1324,13 +1364,13 @@ int dumpViews(const std::filesystem::path& outDir, bool longMetadata, bool bluet
 
 int main(int argc, char** argv)
 {
-    bool separate = false, kiosk = false, longMetadata = false, bluetoothDemo = false;
+    bool separate = false, kiosk = false, swapDisplays = false, bluetoothDemo = false;
     std::filesystem::path dumpDir, musicPath;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--panels") separate = true;
         else if (arg == "--kiosk") kiosk = separate = true;
-        else if (arg == "--long-metadata") longMetadata = true;
+        else if (arg == "--swap-displays") swapDisplays = true;
         else if (arg == "--bluetooth-demo") bluetoothDemo = true;
         else if (arg == "--web-config") continue; // Earlier previews required this flag.
         else if (arg == "--music-path" && i + 1 < argc) {
@@ -1342,12 +1382,12 @@ int main(int argc, char** argv)
         }
         else if (arg == "--dump-views" && i + 1 < argc) dumpDir = argv[++i];
         else {
-            std::cout << "Usage: DeckDS [--panels | --kiosk | --dump-views <dir>] "
-                         "[--long-metadata | --bluetooth-demo | --music-path <dir>]\n";
+            std::cout << "Usage: DeckDS [--panels | --kiosk | --dump-views <dir>] [--swap-displays] "
+                         "[--bluetooth-demo | --music-path <dir>]\n";
             return arg == "--help" ? 0 : 2;
         }
     }
-    if (!musicPath.empty() && (longMetadata || bluetoothDemo || !dumpDir.empty())) {
+    if (!musicPath.empty() && (bluetoothDemo || !dumpDir.empty())) {
         std::cerr << "--music-path opens the live preview and cannot be combined with demo or snapshot options.\n";
         return 2;
     }
@@ -1369,8 +1409,8 @@ int main(int argc, char** argv)
         SDL_Quit();
         return 1;
     }
-    const int result = dumpDir.empty() ? run(separate, kiosk, longMetadata, bluetoothDemo, musicPath)
-                                       : dumpViews(dumpDir, longMetadata, bluetoothDemo);
+    const int result = dumpDir.empty() ? run(separate, kiosk, swapDisplays, bluetoothDemo, musicPath)
+                                       : dumpViews(dumpDir, bluetoothDemo);
     TTF_Quit();
     SDL_Quit();
     return result;

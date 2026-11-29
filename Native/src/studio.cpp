@@ -160,9 +160,6 @@ void Studio::render(Draw& d, DeckUi& ui, SDL_Window* window, SDL_Texture* upper,
             const std::string tracks = std::to_string(ui.player.activeLibrarySize()) + " Tracks";
             d.label(tracks, {left.x, controlY, left.w, 36}, Size::Desktop, p.dim, Face::Display, Align::Center, true);
         }
-    } else {
-        control(d, {left.x, controlY, left.w, 40}, Kind::Library, 0,
-                ui.player.largeLibrary ? "2,000 Albums" : "100 Albums", ui.player.largeLibrary);
     }
 
     const std::string_view caption = ui.displaysOff() ? ui.sleepMessage() :
@@ -321,7 +318,7 @@ void Studio::mouseButton(DeckUi& ui, Uint8 button, bool down, float x, float y)
     if (down) {
         const auto match = std::ranges::find_if(controls, [&](const Control& ctl) {
             return inside(ctl.box, x, y) && (ctl.kind == Kind::Help ||
-                   (!ui.showKeys && (ctl.kind == Kind::Library || ctl.kind == Kind::Rescan ||
+                   (!ui.showKeys && (ctl.kind == Kind::Rescan ||
                                      (ctl.kind == Kind::MusicFolder && !ui.musicRemovalPending()) ||
                                      inside(sidebar, x, y))));
         });
@@ -364,7 +361,6 @@ void Studio::mouseButton(DeckUi& ui, Uint8 button, bool down, float x, float y)
             if (active->kind == Kind::Scale) ui.scaleMode = static_cast<PreviewScale>(active->code);
             if (active->kind == Kind::Theme) ui.theme = static_cast<Theme>(active->code);
             if (active->kind == Kind::Help) ui.showKeys = !ui.showKeys;
-            if (active->kind == Kind::Library) ui.toggleLibrary();
             if (active->kind == Kind::MusicFolder) ui.musicFolderRequested = true;
             if (active->kind == Kind::Rescan) ui.musicRescanRequested = MusicScanMode::Quick;
             ui.player.chime("", true);

@@ -1,10 +1,10 @@
 /* ==========================================================================
-   DECK DS v8 — Option 1 Bounded Bar, 100 Default Albums, Notched Brightness,
+   DECK DS — Music player, notched brightness,
    Play-Next Queue, Full Nintendo DS Keypad-Only + Touch Parity
    ========================================================================== */
 
 (function () {
-  const { DEMO_TRACKS, INITIAL_PLAYLISTS, generateWaveform, generateLargeLibraryTracks, DeckAudioEngine } = window.DECK_AUDIO;
+  const { DeckAudioEngine } = window.DECK_AUDIO;
   const audio = new DeckAudioEngine();
 
   const STORAGE_KEY = 'deckds_rgds_prefs_v2';
@@ -53,22 +53,9 @@
   }
 
   const saved = loadSavedPrefs();
-  const sim2kInit = !!saved.sim2k;
-
-  // Default = 100 rich fake albums; optional 2,000-album stress sim toggle
-  function buildTrackList(use2k) {
-    const base = generateLargeLibraryTracks(use2k ? 2000 : 100);
-    if (Array.isArray(saved.starredIds)) {
-      const starSet = new Set(saved.starredIds);
-      base.forEach((t) => { t.starred = starSet.has(t.id); });
-    }
-    return base;
-  }
-
-  const initialTracks = buildTrackList(sim2kInit);
   const initialPlaylists = Array.isArray(saved.playlists)
-    ? saved.playlists.map((p) => ({ ...p, trackIds: [...(p.trackIds || [])] }))
-    : INITIAL_PLAYLISTS.map((p) => ({ ...p, trackIds: [...p.trackIds] }));
+    ? saved.playlists.filter((p) => !['pl-desk', 'pl-commute'].includes(p.id)).map((p) => ({ ...p, trackIds: [] }))
+    : [];
 
   const defaultSortPrefs = {
     albums: { field: 'added', dir: 'desc' },
@@ -77,14 +64,12 @@
   };
   const savedSort = saved.sortPrefs || {};
 
-  const initCurIdx = Math.max(0, initialTracks.findIndex((t) => t.id === saved.currentTrackId));
   const state = {
-    sim2k: sim2kInit,
-    tracks: initialTracks,
+    tracks: [],
     playlists: initialPlaylists,
     history: [],
-    queue: initialTracks.slice(initCurIdx + 1, initCurIdx + 12).map((t) => t.id),
-    currentTrackId: initialTracks[initCurIdx].id,
+    queue: [],
+    currentTrackId: null,
     stage: STAGES.includes(saved.stage) ? saved.stage : 'cover',
     tab: TOP_TABS.includes(saved.tab) ? saved.tab : 'play',
     inSettings: false,
@@ -163,7 +148,6 @@
   function savePrefs() {
     try {
       const payload = {
-        sim2k: state.sim2k,
         view: state.view,
         integerScale: state.integerScale,
         theme: state.theme,
@@ -291,7 +275,7 @@
   }
 
   function getTrackById(id) {
-    return trackByIdMap.get(id) || state.tracks[0];
+    return trackByIdMap.get(id);
   }
 
   function getCurrentTrack() {
@@ -610,6 +594,7 @@
   function loadCurrentTrack(trackId, autoPlay = true) {
     if (!trackId) return;
     const trk = getTrackById(trackId);
+    if (!trk) return;
     state.currentTrackId = trk.id;
     audio.loadTrack(trk, autoPlay);
     savePrefs();
@@ -821,26 +806,6 @@
     showActivePanel();
     renderCatalog();
     showToast(`Artist: ${art.name}`);
-  }
-
-  function toggle2kSim() {
-    state.sim2k = !state.sim2k;
-    sfx('confirm');
-    state.tracks = buildTrackList(state.sim2k);
-    rebuildIndexes();
-    if (!trackByIdMap.has(state.currentTrackId)) {
-      state.currentTrackId = state.tracks[0].id;
-    }
-    savePrefs();
-    update2kButtonUI();
-    renderActiveView();
-    showToast(state.sim2k ? 'Loaded 2,000 Albums Sim' : 'Loaded 100 Albums Default');
-  }
-
-  function update2kButtonUI() {
-    const btn = document.getElementById('btnToggle2k');
-    btn.classList.toggle('active', state.sim2k);
-    btn.textContent = state.sim2k ? '2,000 Albums: ON' : '2,000 Albums Sim';
   }
 
   /* ------------------------------------------------------------------------
@@ -1322,16 +1287,7 @@
     const discCount = alb ? alb.discCount : 1;
     const discTracks = alb ? alb.tracks.filter((t) => (t.discNo || 1) === (trk.discNo || 1)).length : 1;
     const totalAlbTracks = alb ? alb.tracks.length : 1;
-    const kbps = parseInt(String(trk.bitrate || '2400').replace(/[^0-9]/g, ''), 10) || 2400;
-    const fileSizeMb = ((kbps * 1000 / 8) * (trk.duration || 180) / (1024 * 1024)).toFixed(1);
-    const ext = trk.format.split(' ')[0].toLowerCase();
-    const safeName = trk.title.replace(/[:/\\?*"<>|]/g, '_');
-    const discPrefix = discCount > 1 ? `Disc ${trk.discNo || 1}/` : '';
-    const filePath = `/mnt/sd2/Music/${trk.artist}/${trk.year} - ${trk.album}/${discPrefix}${String(trk.trackNo || 1).padStart(2, '0')} - ${safeName}.${ext}`;
-    const bitDepth = trk.format.includes('24') ? '24-bit' : trk.format.includes('16') ? '16-bit' : 'Lossy';
-    const codecType = ext === 'mp3' ? 'Lossy' : 'Lossless';
-    const rgTrack = (-4.2 - ((trk.duration || 180) % 45) / 10).toFixed(1);
-    const rgAlbum = (parseFloat(rgTrack) + 0.6).toFixed(1);
+    const fileSizeMb = (trk.bytes / (1024 * 1024)).toFixed(1);
 
     drawAlbumArt($c('#infoArtCanvas'), trk);
     $c('#infoTrackTitle').textContent = trk.title;
@@ -1346,15 +1302,10 @@
       { lbl: 'YEAR', val: String(trk.year || '—'), mono: true },
       { lbl: 'TRACK / DISC', val: discCount > 1 ? `Disc ${trk.discNo || 1} of ${discCount}  (#${trk.trackNo || 1} of ${discTracks})` : `Track ${trk.trackNo || 1} of ${totalAlbTracks}`, mono: true },
       { lbl: 'DURATION', val: fmtTime(trk.duration), mono: true },
-      { lbl: 'FORMAT', val: `${trk.format} (${codecType})`, mono: true },
-      { lbl: 'SAMPLE RATE', val: `${trk.sampleRate}  ${bitDepth}`, mono: true },
-      { lbl: 'BITRATE', val: trk.bitrate || '—', mono: true },
-      { lbl: 'CHANNELS', val: 'Stereo (2.0)', mono: true },
+      { lbl: 'FORMAT', val: trk.format, mono: true },
       { lbl: 'FILE SIZE', val: `${fileSizeMb} MB`, mono: true },
       { lbl: 'ADDED DATE', val: trk.addedAt || '—', mono: true },
-      { lbl: 'REPLAYGAIN', val: `${rgTrack} dB (Track) / ${rgAlbum} dB (Album)`, mono: true, full: true },
-      { lbl: 'SIGNAL PATH', val: 'ALSA Direct (Bit-Perfect Hardware Output)', full: true },
-      { lbl: 'FILE PATH', val: filePath, mono: true, full: true },
+      { lbl: 'FILE NAME', val: trk.fileName, full: true },
     ];
 
     const grid = document.createElement('div');
@@ -1362,7 +1313,13 @@
     rows.forEach((r) => {
       const cell = document.createElement('div');
       cell.className = `info-cell${r.full ? ' full-span' : ''}`;
-      cell.innerHTML = `<span class="info-lbl">${r.lbl}</span><span class="info-val${r.mono ? ' mono' : ''}${r.accent ? ' accent' : ''}">${r.val}</span>`;
+      const label = document.createElement('span');
+      label.className = 'info-lbl';
+      label.textContent = r.lbl;
+      const value = document.createElement('span');
+      value.className = `info-val${r.mono ? ' mono' : ''}`;
+      value.textContent = r.val;
+      cell.append(label, value);
       grid.appendChild(cell);
     });
     body.innerHTML = '';
@@ -1562,7 +1519,8 @@
 
     wfCtx.clearRect(0, 0, w, h);
 
-    if (!trk) {
+    const wave = trk && audio.isPlaying ? audio.getSpectrumAndWave().wave : null;
+    if (!wave) {
       if (state.theme === 'vfd') {
         const cell = 8;
         const dot = 6;
@@ -1581,7 +1539,7 @@
       return;
     }
 
-    const raw = trk.waveform || generateWaveform(1);
+    const raw = Array.from(wave, (sample) => Math.abs(sample - 128) / 128);
     const progress = audio.duration > 0 ? audio.currentTime / audio.duration : 0;
 
     if (state.theme === 'vfd') {
@@ -4071,7 +4029,6 @@
   document.querySelectorAll('[data-set-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.setView)));
   document.querySelectorAll('[data-set-theme]').forEach((b) => b.addEventListener('click', () => setTheme(b.dataset.setTheme)));
   document.getElementById('btnIntegerScale').addEventListener('click', toggleIntegerScale);
-  document.getElementById('btnToggle2k').addEventListener('click', toggle2kSim);
   document.getElementById('btnLidToggle').addEventListener('click', () => toggleLid());
   document.getElementById('btnOpenLid').addEventListener('click', () => toggleLid(false));
   document.getElementById('btnHelpToggle').addEventListener('click', () => { sfx('tick'); document.getElementById('helpModal').hidden = false; });
@@ -4354,7 +4311,7 @@
     let firstAdded = null;
     const today = new Date().toISOString().slice(0, 10);
     Array.from(files).forEach((file, idx) => {
-      if (!file.type.startsWith('audio/')) return;
+      if (!file.type.startsWith('audio/') && !/\.(flac|m4a|mp3|ogg|opus|wav|aac)$/i.test(file.name)) return;
       const ext = (file.name.split('.').pop() || 'AUDIO').toUpperCase();
       const trk = {
         id: `local-${Date.now()}-${idx}`,
@@ -4363,18 +4320,19 @@
         title: file.name.replace(/\.[^.]+$/, ''),
         artist: 'Local MicroSD',
         album: 'Imported Audio',
-        year: 2026,
+        year: 0,
         addedAt: today,
         format: ext,
-        sampleRate: '48.0 kHz',
-        bitrate: `${Math.round(file.size / 1024)} KB`,
+        sampleRate: '',
+        bitrate: '',
+        fileName: file.name,
+        bytes: file.size,
         hires: ext === 'FLAC' || ext === 'WAV',
         starred: false,
-        duration: 180,
+        duration: 0,
         artStyle: 'bauhaus-amber',
         colors: ['#ff7a1a', '#1b1f2a', '#f2efe9'],
         localUrl: URL.createObjectURL(file),
-        waveform: generateWaveform(Math.random() * 20),
       };
       state.tracks.unshift(trk);
       if (!firstAdded) firstAdded = trk;
@@ -4504,7 +4462,6 @@
      INITIAL HYDRATE FROM SAVED PREFS
      ------------------------------------------------------------------------ */
   audio.loadTrack(getCurrentTrack(), false);
-  update2kButtonUI();
   setView(state.view, true);
   setTheme(state.theme, true);
   setBrightnessIndex(state.brightnessIdx, true);

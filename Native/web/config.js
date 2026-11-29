@@ -832,7 +832,7 @@ async function changePlayback(action, body = "", group = "transport") {
   byId("playback-error").textContent = error;
 }
 
-function bindPlaybackRange(field, group, showValue, payload) {
+function bindPlaybackRange(field, group, showValue, payload, live = false) {
   const begin = () => {
     if (!playbackEdits.has(group))
       playbackEdits.set(group, current?.playback?.trackId || "");
@@ -842,6 +842,7 @@ function bindPlaybackRange(field, group, showValue, payload) {
   field.addEventListener("input", () => {
     begin();
     showValue(field.value);
+    if (live) changePlayback(group, payload(field.value), group);
   });
   field.addEventListener("change", () => {
     const trackId = playbackEdits.get(group) ?? current?.playback?.trackId;
@@ -860,7 +861,7 @@ next.addEventListener("click", () => changePlayback("next"));
 mute.addEventListener("click", () => changePlayback("mute", current?.playback?.muted ? "0" : "1", "volume"));
 bindPlaybackRange(seek, "seek", (value) => { byId("elapsed").textContent = timecode(Number(value)); },
   (value, trackId) => trackId ? `${trackId}:${value}` : null);
-bindPlaybackRange(volume, "volume", (value) => { byId("volume-value").textContent = `${value}%`; }, (value) => value);
+bindPlaybackRange(volume, "volume", (value) => { byId("volume-value").textContent = `${value}%`; }, (value) => value, true);
 
 async function changeLibrary(path, body) {
   if (libraryAction) return;

@@ -229,7 +229,6 @@
       </div>
 
       <button class="action-pill" id="btnIntegerScale" title="Lock preview to exact physical pixel integer scale (zero sub-pixel resampling blur)">Integer Scale</button>
-      <button class="action-pill" id="btnToggle2k" title="Switch between 100 Albums default and 2,000 Albums stress test">2,000 Albums Sim</button>
       <button class="action-pill" id="btnLidToggle" title="Simulate Hall Switch Lid Close (L)">⌸ Close Lid</button>
       <label class="action-pill upload-pill" title="Load local FLAC/MP3/WAV files">
         ＋ Audio
@@ -406,8 +405,8 @@
           <span class="status-play-state" id="topPlayState" aria-label="Paused">
             <svg class="ic-24"><use id="topPlaySvgUse" href="#ic-pause"/></svg>
           </span>
-          <span class="status-queue-pos" id="topQueuePos">01 / 12</span>
-          <span class="codec-pill" id="topCodecBadge">FLAC 96kHz</span>
+          <span class="status-queue-pos" id="topQueuePos">00 / 00</span>
+          <span class="codec-pill" id="topCodecBadge"></span>
         </div>
         <div class="status-right">
           <span class="status-star" id="topStarIcon" aria-label="Starred" hidden>
@@ -429,9 +428,9 @@
               </div>
 
               <div class="cover-meta-stack">
-                <h1 class="cover-title" id="coverTitle">Nocturne in 4:3</h1>
-                <div class="cover-artist" id="coverArtist">Kōji Takahashi</div>
-                <div class="cover-album" id="coverAlbum">Glass Hinge Sessions</div>
+                <h1 class="cover-title" id="coverTitle"></h1>
+                <div class="cover-artist" id="coverArtist"></div>
+                <div class="cover-album" id="coverAlbum"></div>
               </div>
             </div>
           </div>
@@ -453,13 +452,13 @@
 
         <!-- UNIFIED FRAMELESS PROGRESS & TITLE DOCK (PIXEL-LOCKED ACROSS ALL 3 STAGES) -->
         <div class="stage-now-dock">
-          <div class="stage-now-title" id="stageNowTitle">Nocturne in 4:3</div>
+          <div class="stage-now-title" id="stageNowTitle"></div>
           <div class="cover-progress-block">
             <span class="cover-time" id="stageTimeCur">00:00</span>
             <div class="cover-progress-track">
               <div class="cover-progress-fill" id="stageProgressFill"></div>
             </div>
-            <span class="cover-time" id="stageTimeTot">03:36</span>
+            <span class="cover-time" id="stageTimeTot">00:00</span>
           </div>
         </div>
       </div>
@@ -510,12 +509,12 @@
         <section class="deck-panel active" data-deck="play">
           <div class="module-card waveform-module" id="playRowWaveform">
             <div class="waveform-header">
-              <span class="wf-title" id="wfTrackTitle">Nocturne in 4:3</span>
+              <span class="wf-title" id="wfTrackTitle"></span>
               <div class="wf-header-right">
                 <div class="wf-timecodes">
                   <span class="time-current" id="timeCurrent">00:00</span>
                   <span class="time-slash">/</span>
-                  <span class="time-total" id="timeTotal">03:36</span>
+                  <span class="time-total" id="timeTotal">00:00</span>
                 </div>
                 <button class="wf-icon-btn deck-shortcut" id="btnNowContext" data-pf="0,0" title="Track Context Menu (Y)" aria-label="Track Context Menu">
                   <svg class="ic-28"><use href="#ic-more"/></svg>

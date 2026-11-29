@@ -1,22 +1,22 @@
-# <img src="Design/deckds-logo.svg" width="280" alt="DeckDS">
+# <img src="Native/assets/deckds-logo.svg" width="280" alt="DeckDS">
 
 **DeckDS** is a native dual-screen music player for the **ANBERNIC RG DS Plus** (dual 4.3" `1024 × 768` IPS displays, RK3568, 64-bit Linux).
 
-- [`Design/`](Design/) contains the interactive browser reference and the [native handoff](Design/DESIGN.md).
 - [`Native/`](Native/) contains the SDL3 implementation and desktop preview.
+- [`Archive/Design/`](Archive/Design/) holds the retired HTML prototype and its [original handoff](Archive/Design/DESIGN.md).
 
 ## SDL3 preview
 
 On macOS, install the build dependencies and run these commands from the repository root.
 
 ```sh
-brew install cmake python node sdl3 sdl3_ttf sdl3_image
+brew install cmake sdl3 sdl3_ttf sdl3_image
 cmake -S Native -B Native/build -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DCMAKE_BUILD_TYPE=Release
 cmake --build Native/build --parallel
 open Native/build/DeckDS.app
 ```
 
-On Linux, install the SDL3, SDL3_ttf and SDL3_image development packages with SDL_image SVG support, plus Python 3, Node.js and CMake. Node.js runs the web demo's fixture generator at build time. Configure and build with the same commands, omitting the Homebrew prefix if the libraries are installed system-wide. Launch `Native/build/DeckDS`.
+On Linux, install CMake and the SDL3, SDL3_ttf and SDL3_image development packages with SDL_image SVG support. Configure and build with the same commands, omitting the Homebrew prefix if the libraries are installed system-wide. Launch `Native/build/DeckDS`.
 
 The Audio Output sheet models the RG DS Plus headphone DAC, speakers, and Bluetooth output. Bluetooth pairing uses demo devices on macOS. On Linux, install the GIO development package (`gio-2.0` in pkg-config) at build time and run with BlueZ and an enabled adapter to discover and pair audio devices. Playback in the preview uses the host’s default audio output.
 
@@ -26,7 +26,11 @@ The main window scales two fixed 1024 × 768 panels. The right panel provides cl
 
 Click the lower panel to simulate touch. Use **Keys** for keyboard shortcuts or **F2** to cycle display modes. Run with `--panels` to preview the two panels in separate windows. On macOS, use `open Native/build/DeckDS.app --args --panels`.
 
-Space starts the synthesized demo track. **C** (the RG DS Plus X button) cycles Cover, VU and Spectrum. **Q/E** change tabs, **Up** at the top of a library view reveals its toolbar, and **/** opens search and the touch keypad. The toolbar's library control switches between the web demo's 100- and 2,000-album catalogs. The SDL3 build has been exercised on macOS and desktop Linux. The two-panel kiosk mode and the handheld's display, input and appliance services still need RG DS Plus testing.
+Use `--kiosk --swap-displays` on systems that list the bottom panel first, such as nibOS. On nibOS, launch with `SDL_VIDEODRIVER=kmsdrm SDL_KMSDRM_ATOMIC=0`. Kiosk mode uses both hardware backlights for screen brightness on nibOS. The controls follow changes from the system's brightness shortcut.
+
+Build with `libpulse` to sync the DeckDS and Web Config volume controls with the active PipeWire output in nibOS kiosk mode. Volume and mute changes from the handheld's buttons or the system are reflected in DeckDS.
+
+The library starts empty. Choose a music folder in the native preview. **Space** controls playback. **C** (the RG DS Plus X button) cycles Cover, VU and Spectrum. **Q/E** change tabs, **Up** at the top of a library view reveals its toolbar, and **/** opens search and the touch keypad. On the Deck tab, hold the D-pad **Up** or **Down** to adjust volume repeatedly.
 
 In a top-level list or grid, tap **B** to reset the viewport and cursor to the start. In Queue, it resets to the first Up Next song. Hold **B** for half a second and release to return to Deck.
 
@@ -36,7 +40,7 @@ The SDL3 preview remembers display and audio settings, library layout and sortin
 
 Queue shows Played and Up Next with the current song between them. Opening Queue starts at Up Next and focuses its first song. Selecting a song plays it immediately and keeps the remaining Up Next order. After the queue finishes, Play starts the played sequence again.
 
-Run with `--long-metadata` to preview a track with long English and Japanese names in a separate preview session. On macOS, use `open Native/build/DeckDS.app --args --long-metadata`. Add `--dump-views <dir>` to capture the long-name test views as PNGs.
+Run with `--dump-views <dir>` to save PNGs of the empty Deck, library, and settings views.
 
 ### Local music library
 
@@ -53,7 +57,7 @@ Use **Music Folder** in the preview’s left column to add a music folder. DeckD
 Under **Deck Settings → Music Library**, **Quick Scan** and **Full Scan** read tags for new files and reuse indexed metadata when both file size and modification time match. The preview’s **Rescan** button runs a quick scan. If a scan finds missing files, **Keep** leaves them in the index and marks them in Get Info. **Remove** drops the missing entries from the index.
 The **Sync** control is reserved for a later update.
 
-DeckDS reads embedded album art and common folder covers on demand. The Deck waveform uses fixed-scale RMS and loads the previous track and first Up Next waveform in the background. Embedded covers and waveforms are cached alongside the library index.
+DeckDS reads, decodes, and resizes visible embedded or folder covers in the background. Artwork thumbnails share one compressed 256 × 256 file per source alongside the library index. The Deck waveform uses fixed-scale RMS and caches the previous track and first Up Next waveform in the background.
 
 ### Web Config
 
@@ -61,7 +65,9 @@ Install `libmicrohttpd` and `openssl@3` with Homebrew on macOS or `libmicrohttpd
 
 Web Config starts with DeckDS and listens on all IPv4 interfaces at port 8080. Open `http://127.0.0.1:8080` on the same computer. From another device, use the IPv4 address of the computer running DeckDS and port 8080. The Web Config password defaults to empty. A password enables the sign-in dialog. The browser remembers sign-in using a persistent cookie. Changing or clearing the password invalidates earlier cookies. DeckDS serves Bootstrap and all other browser assets locally.
 
-The browser shows the active library, scan progress, and Now Playing. The Now Playing controls operate the DeckDS player, including previous and next track, play and pause, seeking, volume, and mute. Scans and missing-file decisions share the same state with the SDL3 app. Theme, accent color, brightness, clock format, SFX, SFX volume, SFX output, and lid behavior apply live and use the preview’s existing settings file.
+When forwarding port 8080 to a different local port, set `DECKDS_WEB_FORWARD_PORT` to that local port when launching DeckDS. Open `http://127.0.0.1:<port>` in the browser.
+
+The browser shows the active library, scan progress, and Now Playing. The Now Playing controls operate the DeckDS player, including previous and next track, play and pause, seeking, volume, and mute. Scans and missing-file decisions share the same state with the SDL3 app. Theme, accent color, brightness, clock format, SFX, SFX volume, SFX output, and lid behavior apply live. nibOS owns brightness in kiosk mode. The preview settings file stores the other controls and the desktop brightness level.
 
 Set each library’s **Sync URL** when adding or editing the library. Saving an empty field in **Edit** clears that library’s URL.
 

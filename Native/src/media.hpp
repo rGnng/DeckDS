@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 struct MediaFile {
@@ -94,9 +95,25 @@ void rekeyMusicIndex(const std::filesystem::path& database, const std::filesyste
 using MediaWaveform = std::array<float, 160>;
 struct WaveformSource { std::string_view key, path; };
 std::vector<uint8_t> readEmbeddedArtwork(std::string_view path, size_t maxBytes, std::stop_token stop);
-std::optional<std::filesystem::path> cachedArtwork(std::string_view key, std::string_view path);
 std::optional<MediaWaveform> cachedWaveform(std::string_view key, std::string_view path);
 void prefetchWaveforms(WaveformSource next, WaveformSource previous);
+
+struct SDL_Surface;
+
+class CoverLoader {
+public:
+    using Key = std::pair<std::string, int>;
+
+    CoverLoader();
+    ~CoverLoader();
+
+    // An empty optional is pending. A null surface is a completed miss.
+    std::optional<std::shared_ptr<SDL_Surface>> get(const Key& key, std::string_view path);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
 
 class MediaDecoder {
 public:

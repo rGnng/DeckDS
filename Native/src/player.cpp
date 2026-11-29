@@ -18,41 +18,9 @@ std::mt19937& randomSource()
     static std::mt19937 engine(std::random_device{}());
     return engine;
 }
-
-float note(double t, double pitch)
-{
-    return static_cast<float>(std::sin(tau * t * pitch));
 }
 
-float noise(double t)
-{
-    auto sample = static_cast<Uint32>(t * sampleRate);
-    sample = (sample ^ 61U) ^ (sample >> 16);
-    sample *= 9;
-    sample ^= sample >> 4;
-    sample *= 0x27d4eb2dU;
-    sample ^= sample >> 15;
-    return static_cast<float>(sample & 65535U) / 32768.f - 1.f;
-}
-}
-
-Player::Player() : tracks(std::begin(demoTracks), std::end(demoTracks))
-{
-    for (size_t i = 0; i < tracks.size(); ++i) {
-        stars.push_back(tracks[i].starred);
-        if (i > 0 && i < 12)
-            queue.push_back(static_cast<int>(i));
-    }
-    for (const auto& list : demoPlaylists) {
-        Playlist playlist{std::string(list.name), {}};
-        for (const auto id : list.ids) {
-            const auto found = std::ranges::find(tracks, id, &Track::id);
-            if (found != tracks.end())
-                playlist.tracks.push_back(static_cast<int>(found - tracks.begin()));
-        }
-        playlists.push_back(std::move(playlist));
-    }
-}
+Player::Player() = default;
 
 Player::~Player()
 {
@@ -150,7 +118,7 @@ void Player::rebuildMediaTracks()
         file.visualKey = mediaKey("visual-v1|" + file.path + "|" + std::to_string(file.modificationStamp) +
                                   "|" + std::to_string(file.bytes));
         tracks.push_back({file.id, file.title, file.artist, file.album, file.format, file.rate, file.bitrate,
-                          file.added, {}, file.disc, file.number, file.year, file.duration, {}, 0.f, 0, 0, false,
+                          file.added, file.disc, file.number, file.year, file.duration,
                           file.path, file.albumArtist, file.modified, file.visualKey, file.bytes, file.channels, file.bitDepth,
                           file.lossless, file.missing, file.libraryId, file.albumId, file.artistId, file.albumArtistId,
                           file.disabled});
@@ -168,7 +136,7 @@ float Player::progress() const
 }
 int Player::librarySize() const
 {
-    return largeLibrary || mediaLibraryActive ? static_cast<int>(tracks.size()) : defaultLibrarySize;
+    return static_cast<int>(tracks.size());
 }
 
 bool Player::canPlayTrack(int index) const
@@ -176,10 +144,10 @@ bool Player::canPlayTrack(int index) const
     return index >= 0 && index < static_cast<int>(tracks.size()) && !tracks[index].disabled;
 }
 
-std::optional<int> Player::update(double dt)
+std::optional<int> Player::update()
 {
     std::optional<int> removedIndex;
-    if (playing && track() && !track()->path.empty()) {
+    if (playing && track()) {
         if (!mediaPlayback)
             resetAudio();
         mediaPlayback->setGain(musicGain());
@@ -190,16 +158,6 @@ std::optional<int> Player::update(double dt)
             playing = false;
             resetAudio(false);
         } else if (currentMedia.status == MediaPlayback::Status::Finished) {
-            if (repeat == 2)
-                seek(0);
-            else
-                removedIndex = next();
-        }
-        feedAudio();
-        return removedIndex;
-    } else if (playing && track()) {
-        seconds += dt;
-        if (seconds >= track()->duration) {
             if (repeat == 2)
                 seek(0);
             else
@@ -249,7 +207,7 @@ std::optional<int> Player::playToggle()
             return std::nullopt;
         return -1;
     }
-    if (playing && mediaPlayback && !track()->path.empty())
+    if (playing && mediaPlayback)
         seconds = std::max(seconds, mediaPlayback->snapshot().seconds);
     playing = !playing;
     if (playing)
@@ -399,9 +357,8 @@ void Player::toggleShuffle()
 
 void Player::resetAudio(bool flushStream)
 {
-    synthesisTime = seconds;
     currentMedia = {};
-    if (playing && track() && !track()->path.empty()) {
+    if (playing && track()) {
         if (!mediaPlayback)
             mediaPlayback = std::make_unique<MediaPlayback>();
         mediaPlayback->play(track()->path, seconds, musicGain());
@@ -414,6 +371,8 @@ void Player::resetAudio(bool flushStream)
 
 float Player::musicGain() const
 {
+    if (systemVolume)
+        return 1.f;
     return mute ? 0.f : volume / 100.f;
 }
 
@@ -466,66 +425,28 @@ std::array<float, 2> Player::sample(double t) const
     if (!playing || !track())
         return {};
 
-    const auto& song = *track();
-    if (!song.path.empty()) {
-        const auto behind = std::llround((currentMedia.seconds - t) * MediaPlayback::scopeRate);
-        if (behind <= 0 || static_cast<size_t>(behind) > currentMedia.scope.size())
-            return {};
-        return currentMedia.scope[currentMedia.scope.size() - static_cast<size_t>(behind)];
-    }
-    const double beat = t * song.bpm / 60.0;
-    const double onset = beat - std::floor(beat);
-    const double punch = std::exp(-onset * 5.6);
-    const int progression[] = {0, 5, 3, 7};
-    const int melody[] = {0, 7, 10, 12, 14, 7, 3, 10};
-    const auto pitch = [](int midi) { return 440.0 * std::exp2((midi - 69) / 12.0); };
-    const int chord = progression[static_cast<int>(beat / 4) % 4];
-    const int lead = melody[static_cast<int>(beat * 2) % 8];
-    const double leadTime = beat * 2 - std::floor(beat * 2);
-    const auto bass = note(t, pitch(song.root + chord - 12)) * punch * 0.24;
-    const auto chordLeft = (note(t, pitch(song.root + chord)) + note(t, pitch(song.root + chord + 3))) * 0.09 * punch;
-    const auto chordRight = note(t, pitch(song.root + chord + 7)) * 0.16 * punch;
-    const double leadPitch = pitch(song.root + lead + 12);
-    const auto bell = (note(t, leadPitch) + 0.24 * note(t, leadPitch * 2)
-                    + 0.12 * note(t, leadPitch * 3)) * std::exp(-leadTime * 6.0) * 0.16;
-    const auto beatTick = note(t, 58 + 72 * std::exp(-onset * 9)) * std::exp(-onset * 19) * 0.19;
-    const double shimmer = std::exp(-leadTime * 16.0) * 0.06;
-    return {static_cast<float>(bass + chordLeft + bell + beatTick + noise(t) * shimmer),
-            static_cast<float>(bass + chordRight + bell * 0.8 + beatTick + noise(t + .031) * shimmer)};
+    const auto behind = std::llround((currentMedia.seconds - t) * MediaPlayback::scopeRate);
+    if (behind <= 0 || static_cast<size_t>(behind) > currentMedia.scope.size())
+        return {};
+    return currentMedia.scope[currentMedia.scope.size() - static_cast<size_t>(behind)];
 }
 
 MediaPlayback::SpectrumInput Player::readSpectrum(std::span<MediaPlayback::Sample> buffer) const
 {
-    const auto* song = track();
-    if (!playing || !song)
-        return {};
-    if (!song->path.empty())
-        return mediaPlayback ? mediaPlayback->readSpectrum(buffer) : MediaPlayback::SpectrumInput{};
-
-    constexpr int rate = 16384;
-    constexpr size_t length = 1024;
-    if (buffer.size() < length)
-        return {};
-    const auto samples = buffer.first(length);
-    for (size_t i = 0; i < samples.size(); ++i) {
-        const double time = seconds - static_cast<double>(samples.size() - i) / rate;
-        samples[i] = time >= 0 ? sample(time) : MediaPlayback::Sample{};
-    }
-    return {samples, rate};
+    return playing && track() && mediaPlayback ? mediaPlayback->readSpectrum(buffer)
+                                                : MediaPlayback::SpectrumInput{};
 }
 
 void Player::feedAudio()
 {
-    const bool playingDemo = playing && track() && track()->path.empty();
-    if (!playingDemo && tones.empty())
+    if (tones.empty())
         return;
     const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, sampleRate};
     const bool separateSfx = sfxSpeaker && !tones.empty();
-    if ((playingDemo || (!sfxSpeaker && !tones.empty())) && !output && !audioUnavailable) {
+    if (!sfxSpeaker && !output && !audioUnavailable) {
         output = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
         audioUnavailable = !output;
         if (output) {
-            synthesisTime = seconds;
             SDL_ResumeAudioStreamDevice(output);
         } else {
             SDL_Log("Audio output unavailable: %s", SDL_GetError());
@@ -602,22 +523,14 @@ void Player::feedAudio()
         return;
     }
     int queued = SDL_GetAudioStreamQueued(output);
-    while (queued >= 0 && queued < chunkBytes * 4) {
+    while (!sfxSpeaker && !tones.empty() && queued >= 0 && queued < chunkBytes * 4) {
         std::array<float, frames * 2> data{};
-        const bool mixSfx = !sfxSpeaker && !tones.empty();
-        if (!mixSfx && !playingDemo)
-            break;
-        const float gain = musicGain() * .5f;
         for (int i = 0; i < frames; ++i) {
-            const auto signal = playingDemo ? sample(synthesisTime) : std::array<float, 2>{};
-            if (playingDemo)
-                synthesisTime += 1.0 / sampleRate;
-            const float fx = mixSfx ? renderToneFrame() : 0.f;
-            data[i * 2] = std::clamp(signal[0] * gain + fx, -1.f, 1.f);
-            data[i * 2 + 1] = std::clamp(signal[1] * gain + fx, -1.f, 1.f);
+            const float fx = std::clamp(renderToneFrame(), -1.f, 1.f);
+            data[i * 2] = fx;
+            data[i * 2 + 1] = fx;
         }
-        if (mixSfx)
-            std::erase_if(tones, [](const Tone& tone) { return tone.age >= tone.length; });
+        std::erase_if(tones, [](const Tone& tone) { return tone.age >= tone.length; });
         if (!SDL_PutAudioStreamData(output, data.data(), chunkBytes))
             break;
         queued += chunkBytes;
@@ -626,17 +539,7 @@ void Player::feedAudio()
 
 MediaPlayback::AudioFormat Player::audioFormat() const
 {
-    const auto* currentTrack = track();
-    if (!playing || !currentTrack)
-        return {};
-    if (!currentTrack->path.empty())
-        return currentMedia.format;
-    if (!output)
-        return {};
-    SDL_AudioSpec device{};
-    int deviceFrames = 0;
-    SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(output), &device, &deviceFrames);
-    return {sampleRate, device.freq, device.channels, deviceFrames};
+    return playing && track() ? currentMedia.format : MediaPlayback::AudioFormat{};
 }
 
 std::string timecode(double seconds)
@@ -645,22 +548,4 @@ std::string timecode(double seconds)
     char out[24];
     std::snprintf(out, sizeof(out), "%02d:%02d", whole / 60, whole % 60);
     return out;
-}
-
-std::array<float, 160> waveform(const Track* track)
-{
-    std::array<float, 160> display{};
-    if (!track)
-        return display;
-    double seed = track->seed;
-    double v = seed * 13.7;
-    for (size_t i = 0; i < display.size(); ++i) {
-        const double pos = i / static_cast<double>(display.size());
-        const double envelope = std::sin(pos * std::numbers::pi) * 0.72 + 0.28;
-        const double wave = std::sin(i * 0.27 + seed) * 0.28 + std::cos(i * 0.61 + seed * 2.1) * 0.22
-                          + std::sin(i * 1.37 + v) * 0.16;
-        v = std::fmod(v * 1.13 + 0.41, 100.0);
-        display[i] = static_cast<float>(std::clamp((0.46 + wave) * envelope, 0.12, 0.98));
-    }
-    return display;
 }

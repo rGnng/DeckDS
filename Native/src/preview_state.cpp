@@ -66,7 +66,6 @@ bool DeckUi::loadPreview(std::istream& settings, const MusicIdAliases& aliases)
         } else if (key == "library") {
             readRange(input, savedTab, 0, static_cast<int>(Tab::Queue));
             readRange(input, albumsInGrid, 0, 1);
-            readRange(input, player.largeLibrary, 0, 1);
         } else if (key == "sort") {
             int index = -1, field = -1;
             bool direction = false;
@@ -137,7 +136,7 @@ void DeckUi::savePreview(std::ostream& settings) const
     for (const int accent : themeAccents)
         settings << ' ' << accent;
     settings << "\nsystem 0 " << pocket << ' ' << clock24h << ' ' << clockOffsetMinutes
-             << "\nlibrary " << static_cast<int>(tab) << ' ' << albumsInGrid << ' ' << player.largeLibrary << '\n';
+             << "\nlibrary " << static_cast<int>(tab) << ' ' << albumsInGrid << '\n';
     for (const auto sortedTab : {Tab::Albums, Tab::Artists, Tab::Songs}) {
         const auto index = static_cast<int>(sortedTab);
         const auto field = sortedTab == tab ? sortField : sortFields[index];

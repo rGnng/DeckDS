@@ -4,32 +4,33 @@ project(DeckDSNative VERSION 0.1 LANGUAGES CXX)
 find_package(SDL3 3.2 CONFIG REQUIRED)
 find_package(SDL3_ttf 3.2 CONFIG REQUIRED)
 find_package(SDL3_image 3.2 CONFIG REQUIRED)
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(PkgConfig QUIET)
 find_package(SQLite3 QUIET)
-find_program(NODEJS NAMES node nodejs REQUIRED)
 
-get_filename_component(DESIGN "${CMAKE_CURRENT_SOURCE_DIR}/../Design" ABSOLUTE)
+set(NATIVE_ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 set(ASSET_HEADER "${CMAKE_CURRENT_BINARY_DIR}/design_assets.inc")
 set(NATIVE_SVGS
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/dials/vu-ceramic.svg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/dials/vu-obsidian.svg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/arrow-repeat.svg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/battery.svg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/close.svg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/wifi.svg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/wifi-off.svg"
+    "${NATIVE_ASSETS}/dials/vu-ceramic.svg"
+    "${NATIVE_ASSETS}/dials/vu-obsidian.svg"
+    "${NATIVE_ASSETS}/icons/arrow-repeat.svg"
+    "${NATIVE_ASSETS}/icons/battery.svg"
+    "${NATIVE_ASSETS}/icons/close.svg"
+    "${NATIVE_ASSETS}/icons/wifi.svg"
+    "${NATIVE_ASSETS}/icons/wifi-off.svg"
 )
-add_custom_command(
-    OUTPUT "${ASSET_HEADER}"
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/design_assets.py" "${DESIGN}" "${ASSET_HEADER}" "${NODEJS}" ${NATIVE_SVGS}
-    DEPENDS tools/design_assets.py "${DESIGN}/index.html" "${DESIGN}/app.js" "${DESIGN}/vfd-icons.js" "${DESIGN}/audio-engine.js" ${NATIVE_SVGS}
-    VERBATIM
-)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${NATIVE_SVGS})
+set(DECKDS_NATIVE_SVGS "")
+foreach(icon IN LISTS NATIVE_SVGS)
+    get_filename_component(name "${icon}" NAME_WE)
+    file(READ "${icon}" svg)
+    string(STRIP "${svg}" svg)
+    string(APPEND DECKDS_NATIVE_SVGS "    {\"${name}\", R\"decksvg(${svg})decksvg\"},\n")
+endforeach()
+configure_file("${NATIVE_ASSETS}/design_assets.inc.in" "${ASSET_HEADER}" @ONLY)
 
 add_executable(DeckDS MACOSX_BUNDLE
     src/main.cpp src/studio.cpp src/player.cpp src/draw.cpp src/stage.cpp src/deck_ui.cpp src/preview_state.cpp
-    src/bluetooth.cpp src/media.cpp src/media_playback.cpp src/media_visuals.cpp
+    src/backlight.cpp src/bluetooth.cpp src/media.cpp src/media_playback.cpp src/media_visuals.cpp src/output_volume.cpp
     src/web_config.cpp
     "${ASSET_HEADER}"
 )
@@ -57,7 +58,7 @@ if(PkgConfig_FOUND)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${WEB_DIR}/index.html" "${WEB_DIR}/config.css" "${WEB_DIR}/config.js"
             "${WEB_DIR}/debug.html" "${WEB_DIR}/debug.js" "${WEB_DIR}/login.html" "${WEB_DIR}/login.js"
-            "${WEB_DIR}/vendor/bootstrap.min.css" "${DESIGN}/deckds-logo.svg")
+            "${WEB_DIR}/vendor/bootstrap.min.css" "${NATIVE_ASSETS}/deckds-logo.svg")
         file(READ "${WEB_DIR}/index.html" DECKDS_WEB_HTML)
         file(READ "${WEB_DIR}/config.css" DECKDS_WEB_CSS)
         file(READ "${WEB_DIR}/config.js" DECKDS_WEB_JS)
@@ -67,7 +68,7 @@ if(PkgConfig_FOUND)
         file(READ "${WEB_DIR}/login.js" DECKDS_LOGIN_JS)
         file(READ "${WEB_DIR}/vendor/bootstrap.min.css" DECKDS_WEB_BOOTSTRAP HEX)
         string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," DECKDS_WEB_BOOTSTRAP "${DECKDS_WEB_BOOTSTRAP}")
-        file(READ "${DESIGN}/deckds-logo.svg" DECKDS_WEB_LOGO)
+        file(READ "${NATIVE_ASSETS}/deckds-logo.svg" DECKDS_WEB_LOGO)
         configure_file(src/web_assets.inc.in "${CMAKE_CURRENT_BINARY_DIR}/web_assets.inc" @ONLY)
         target_sources(DeckDS PRIVATE src/web_password.cpp)
         target_link_libraries(DeckDS PRIVATE PkgConfig::MICROHTTPD OpenSSL::Crypto)
@@ -94,7 +95,7 @@ set_target_properties(DeckDS PROPERTIES
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
 )
 
-file(GLOB DECK_FONTS CONFIGURE_DEPENDS "${DESIGN}/fonts/*.ttf" "${DESIGN}/fonts/*.txt")
+file(GLOB DECK_FONTS CONFIGURE_DEPENDS "${NATIVE_ASSETS}/fonts/*.ttf" "${NATIVE_ASSETS}/fonts/*.txt")
 if(APPLE)
     enable_language(OBJCXX)
     set_target_properties(DeckDS PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
@@ -106,6 +107,11 @@ if(APPLE)
 else()
     target_sources(DeckDS PRIVATE src/wifi.cpp)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PkgConfig_FOUND)
+        pkg_check_modules(PULSE QUIET IMPORTED_TARGET libpulse)
+        if(PULSE_FOUND)
+            target_link_libraries(DeckDS PRIVATE PkgConfig::PULSE)
+            target_compile_definitions(DeckDS PRIVATE DECKDS_PULSE_VOLUME)
+        endif()
         pkg_check_modules(GIO QUIET IMPORTED_TARGET gio-2.0)
         if(GIO_FOUND)
             target_link_libraries(DeckDS PRIVATE PkgConfig::GIO)

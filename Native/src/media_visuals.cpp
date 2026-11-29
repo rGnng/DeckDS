@@ -1,6 +1,7 @@
 #include "media.hpp"
 
 #include <SDL3/SDL.h>
+#include <SDL3_image/SDL_image.h>
 
 #include <algorithm>
 #include <chrono>
@@ -8,11 +9,23 @@
 #include <condition_variable>
 #include <deque>
 #include <fstream>
+#include <list>
 #include <map>
 #include <mutex>
 #include <thread>
 
 namespace {
+std::filesystem::path visualDirectory(const char* folder)
+{
+    const std::unique_ptr<char, decltype(&SDL_free)> preferences(SDL_GetPrefPath("DeckDS", "DeckDS"), SDL_free);
+    if (!preferences)
+        return {};
+    auto directory = std::filesystem::path(preferences.get()) / folder;
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    return error ? std::filesystem::path{} : directory;
+}
+
 struct VisualRequest {
     std::string key, audioPath;
     bool prefetch;
@@ -23,17 +36,7 @@ class VisualCache {
 public:
     using Loader = Value (*)(const std::filesystem::path&, const VisualRequest&, std::stop_token);
     VisualCache(const char* folder, Loader load)
-    {
-        const std::unique_ptr<char, decltype(&SDL_free)> preferences(SDL_GetPrefPath("DeckDS", "DeckDS"), SDL_free);
-        if (preferences) {
-            directory = std::filesystem::path(preferences.get()) / folder;
-            std::error_code error;
-            std::filesystem::create_directories(directory, error);
-            if (error)
-                directory.clear();
-        }
-        worker = std::jthread([this, load](std::stop_token stop) { run(load, stop); });
-    }
+        : directory(visualDirectory(folder)), worker([this, load](std::stop_token stop) { run(load, stop); }) {}
 
     std::optional<Value> get(std::string_view key, std::string_view audioPath)
     {
@@ -156,10 +159,15 @@ private:
     }
 };
 
+std::filesystem::path temporaryVisualPath(std::filesystem::path path)
+{
+    path += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp";
+    return path;
+}
+
 bool saveVisual(const std::filesystem::path& path, std::span<const std::byte> bytes)
 {
-    auto temp = path;
-    temp += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp";
+    const auto temp = temporaryVisualPath(path);
     std::ofstream output(temp, std::ios::binary | std::ios::trunc);
     output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     output.close();
@@ -173,28 +181,125 @@ bool saveVisual(const std::filesystem::path& path, std::span<const std::byte> by
     return false;
 }
 
-std::filesystem::path loadArtwork(const std::filesystem::path& directory, const VisualRequest& request,
-                                  std::stop_token stop)
+constexpr int thumbnailSide = 256;
+constexpr size_t maxArtworkBytes = 12 * 1024 * 1024;
+constexpr std::array sidecarNames{"cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png", "front.png"};
+using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
+
+Surface decodeArtwork(SDL_IOStream* input)
 {
-    constexpr size_t maxBytes = 12 * 1024 * 1024;
+    return {input ? IMG_Load_IO(input, true) : nullptr, SDL_DestroySurface};
+}
+
+Surface readArtwork(const std::filesystem::path& file)
+{
     std::error_code error;
-    if (!directory.empty()) {
-        const auto cached = directory / (request.key + ".cover");
-        const auto bytes = std::filesystem::file_size(cached, error);
-        if (!error && bytes > 0 && bytes <= maxBytes)
-            return cached;
-        const auto picture = readEmbeddedArtwork(request.audioPath, maxBytes, stop);
-        if (!picture.empty() && !stop.stop_requested() && saveVisual(cached, std::as_bytes(std::span(picture))))
-            return cached;
+    const auto bytes = std::filesystem::file_size(file, error);
+    return decodeArtwork(!error && bytes > 0 && bytes <= maxArtworkBytes
+                         ? SDL_IOFromFile(file.string().c_str(), "rb") : nullptr);
+}
+
+Surface readOriginalArtwork(const std::filesystem::path& directory, const std::string& key,
+                            std::string_view path, std::stop_token stop)
+{
+    if (!directory.empty())
+        if (auto image = readArtwork(directory / (key + ".cover")))
+            return image;
+    const auto picture = readEmbeddedArtwork(path, maxArtworkBytes, stop);
+    if (stop.stop_requested())
+        return decodeArtwork(nullptr);
+    if (!picture.empty())
+        if (auto image = decodeArtwork(SDL_IOFromConstMem(picture.data(), picture.size())))
+            return image;
+    const auto album = std::filesystem::path(path).parent_path();
+    for (const auto name : sidecarNames)
+        if (auto image = readArtwork(album / name))
+            return image;
+    return decodeArtwork(nullptr);
+}
+
+Surface squareArtwork(Surface source, int side)
+{
+    if (!source)
+        return source;
+    if (source->format != SDL_PIXELFORMAT_RGBA32)
+        source.reset(SDL_ConvertSurface(source.get(), SDL_PIXELFORMAT_RGBA32));
+    if (!source || (source->w == side && source->h == side))
+        return source;
+    Surface image(SDL_CreateSurface(side, side, SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
+    const int size = std::min(source->w, source->h);
+    const SDL_Rect crop{(source->w - size) / 2, (source->h - size) / 2, size, size};
+    SDL_SetSurfaceBlendMode(source.get(), SDL_BLENDMODE_NONE);
+    if (image && !SDL_BlitSurfaceScaled(source.get(), &crop, image.get(), nullptr, SDL_SCALEMODE_LINEAR))
+        image.reset();
+    return image;
+}
+
+bool hasTransparency(const SDL_Surface& image)
+{
+    const auto* pixels = static_cast<const Uint8*>(image.pixels);
+    for (int y = 0; y < image.h; ++y)
+        for (int x = 0; x < image.w; ++x)
+            if (pixels[y * image.pitch + x * 4 + 3] != 255)
+                return true;
+    return false;
+}
+
+bool saveThumbnail(const std::filesystem::path& path, SDL_Surface& image)
+{
+    const auto temp = temporaryVisualPath(path);
+    const auto file = temp.string();
+    const bool saved = hasTransparency(image) ? IMG_SavePNG(&image, file.c_str()) : IMG_SaveJPG(&image, file.c_str(), 80);
+    std::error_code error;
+    if (saved) {
+        std::filesystem::rename(temp, path, error);
+        if (!error)
+            return true;
     }
-    const auto album = std::filesystem::path(request.audioPath).parent_path();
-    for (const auto name : {"cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png", "front.png"}) {
-        const auto candidate = album / name;
-        const auto bytes = std::filesystem::file_size(candidate, error);
-        if (!error && bytes > 0 && bytes <= maxBytes)
-            return candidate;
+    std::filesystem::remove(temp, error);
+    return false;
+}
+
+bool thumbnailCurrent(const std::filesystem::path& thumbnail, std::string_view audioPath)
+{
+    std::error_code error;
+    const auto cachedAt = std::filesystem::last_write_time(thumbnail, error);
+    if (error)
+        return false;
+    const auto newer = [&](const std::filesystem::path& path) {
+        const auto modified = std::filesystem::last_write_time(path, error);
+        return !error && modified > cachedAt;
+    };
+    const auto album = std::filesystem::path(audioPath).parent_path();
+    // Changes to the directory timestamp also catch deleted or renamed sidecars.
+    return !newer(album) && std::ranges::none_of(sidecarNames, [&](const char* name) { return newer(album / name); });
+}
+
+std::shared_ptr<SDL_Surface> loadCover(const std::filesystem::path& directory, const CoverLoader::Key& key,
+                                      std::string_view path, std::stop_token stop)
+{
+    const auto& [sourceKey, side] = key;
+    const auto thumbnail = directory / (sourceKey + ".256-v1.thumb");
+    if (side <= thumbnailSide && !directory.empty() && thumbnailCurrent(thumbnail, path)) {
+        auto image = readArtwork(thumbnail);
+        if (image && image->w == thumbnailSide && image->h == thumbnailSide)
+            return squareArtwork(std::move(image), side);
     }
-    return {};
+    auto original = readOriginalArtwork(directory, sourceKey, path, stop);
+    if (stop.stop_requested())
+        return {};
+    if (!original && side > thumbnailSide && !directory.empty())
+        original = readArtwork(thumbnail);
+    if (side > thumbnailSide || directory.empty())
+        return squareArtwork(std::move(original), side);
+
+    auto image = squareArtwork(std::move(original), thumbnailSide);
+    if (image && !stop.stop_requested() && saveThumbnail(thumbnail, *image)) {
+        // Retire the old cached original only once its replacement is on disk.
+        std::error_code error;
+        std::filesystem::remove(directory / (sourceKey + ".cover"), error);
+    }
+    return squareArtwork(std::move(image), side);
 }
 
 MediaWaveform loadWaveform(const std::filesystem::path& directory, const VisualRequest& request,
@@ -255,10 +360,83 @@ VisualCache<MediaWaveform>& waveformCache()
 }
 }
 
-std::optional<std::filesystem::path> cachedArtwork(std::string_view key, std::string_view path)
+struct CoverLoader::Impl {
+    using Clock = std::chrono::steady_clock;
+    static constexpr size_t maxQueued = 16, maxDecoded = 16;
+    static constexpr auto visibilityTimeout = std::chrono::milliseconds(250);
+
+    struct Request { Key key; std::string path; Clock::time_point lastVisible; };
+    struct Result { Key key; std::shared_ptr<SDL_Surface> image; };
+
+    std::mutex mutex;
+    std::condition_variable_any ready;
+    std::deque<Request> pending;
+    std::optional<Key> loading;
+    std::list<Result> decoded;
+    // Join before destroying the queue and completed surfaces.
+    std::jthread worker{[this](std::stop_token stop) { run(stop); }};
+
+    void run(std::stop_token stop)
+    {
+        std::optional<std::filesystem::path> directory;
+        while (!stop.stop_requested()) {
+            Request request;
+            {
+                std::unique_lock lock(mutex);
+                ready.wait(lock, stop, [&] { return !pending.empty(); });
+                if (stop.stop_requested())
+                    return;
+                request = std::move(pending.front());
+                pending.pop_front();
+                if (Clock::now() - request.lastVisible > visibilityTimeout)
+                    continue;
+                loading = request.key;
+            }
+
+            std::shared_ptr<SDL_Surface> image;
+            try {
+                if (!directory)
+                    directory = visualDirectory("Artwork");
+                image = loadCover(*directory, request.key, request.path, stop);
+            } catch (const std::exception&) {
+                // Keep the placeholder when artwork cannot be read.
+            }
+
+            std::lock_guard lock(mutex);
+            loading.reset();
+            decoded.push_front({std::move(request.key), std::move(image)});
+            if (decoded.size() > maxDecoded)
+                decoded.pop_back();
+        }
+    }
+};
+
+CoverLoader::CoverLoader() : impl(std::make_unique<Impl>()) {}
+CoverLoader::~CoverLoader() = default;
+
+std::optional<std::shared_ptr<SDL_Surface>> CoverLoader::get(const Key& key, std::string_view path)
 {
-    static VisualCache<std::filesystem::path> covers("Artwork", loadArtwork);
-    return covers.get(key, path);
+    std::unique_lock lock(impl->mutex, std::try_to_lock);
+    if (!lock)
+        return std::nullopt;
+    const auto decoded = std::ranges::find(impl->decoded, key, &Impl::Result::key);
+    if (decoded != impl->decoded.end()) {
+        impl->decoded.splice(impl->decoded.begin(), impl->decoded, decoded);
+        return decoded->image;
+    }
+    if (impl->loading == key)
+        return std::nullopt;
+    const auto now = Impl::Clock::now();
+    const auto queued = std::ranges::find(impl->pending, key, &Impl::Request::key);
+    if (queued != impl->pending.end()) {
+        queued->lastVisible = now;
+    } else {
+        if (impl->pending.size() == Impl::maxQueued)
+            impl->pending.pop_front();
+        impl->pending.push_back({key, std::string(path), now});
+        impl->ready.notify_one();
+    }
+    return std::nullopt;
 }
 
 std::optional<MediaWaveform> cachedWaveform(std::string_view key, std::string_view path)

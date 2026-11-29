@@ -1,6 +1,8 @@
 #pragma once
 
+#include "backlight.hpp"
 #include "bluetooth.hpp"
+#include "output_volume.hpp"
 #include "stage.hpp"
 #include "web_config.hpp"
 
@@ -45,13 +47,15 @@ public:
     bool bluetoothConnected() const { return !bluetooth.connectedDevice().empty(); }
     std::string_view sleepMessage() const;
     float backlight() const;
+    void enableHardwareBacklight() { screenBacklight.enable(); }
+    void refreshHardwareBacklight() { screenBacklight.refresh(); }
+    void enableHardwareVolume() { outputVolume.enable(); }
     void update(double dt);
     void upper(Draw& draw, SDL_Texture* fadeLayer);
     void lower(Draw& draw);
     void key(SDL_Keycode key, bool down, bool repeated = false, bool controller = false);
     void text(std::string_view value, bool physicalKeyboard = false);
     void analog(float x, float y);
-    void toggleLibrary();
     void pointer(float x, float y, int phase);
     void wheel(float y);
     void cancelInput();
@@ -74,7 +78,6 @@ public:
     void applyWebBluetooth(WebConfigCommand::Type action, std::string_view target);
     WebConfigState::Playback webPlayback() const;
     void applyWebPlayback(const WebPlaybackCommand& command);
-    void useLongMetadataFixture();
     void useBluetoothFixture();
     void configureSnapshot(int preset);
 
@@ -159,11 +162,17 @@ private:
 
     Meter meter;
     BluetoothPairing bluetooth;
+    ScreenBacklight screenBacklight;
+    OutputVolume outputVolume;
     int brightness = 6, output = 0, lastNonZeroVolume = 76;
+    int brightnessStep() const;
+    bool setBrightness(int step);
     bool pocket = true, albumsInGrid = true;
     bool screenOff = false, poweredOff = false, powerDown = false, powerLong = false;
     double powerTime = 0;
     float volumeTime = 0;
+    SDL_Keycode heldVolumeKey = SDLK_UNKNOWN;
+    Uint64 nextVolumeStep = 0;
     SortField sortField = SortField::Added;
     bool ascending = false;
     std::array<SortField, 6> sortFields{
@@ -268,7 +277,10 @@ private:
     void scrubSettingsRail(float y);
     void scrubOutputRail(float y);
     void scrubPosition(Action action, float x);
+    OutputVolume::Level volumeState() const;
     void setVolume(int value);
+    void adjustVolume(int delta);
+    void setMuted(bool mute);
     void openInput(Input field);
     void closeInput(bool confirm);
     void setTab(int index);

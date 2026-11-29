@@ -326,8 +326,6 @@ void drawStage(Draw& d, const Player& player, const Meter& meter, int stage, flo
         constexpr float centeredCoverY = (64.f + 768.f - topArt.h) / 2;
         const float offsetY = even((centeredCoverY - topArt.y) * stageCentering);
         if (const auto* track = player.track()) {
-            if (!d.vfd() && track->path.empty())
-                d.glow(302, 382 + offsetY, 730, alpha(color(track->colors[0]), .20f), alpha(color(track->colors[1]), .18f));
             d.label(track->title, {604, 310 + offsetY, 396, 54}, Size::Display, p.text, Face::Display, Align::Left, true, true, 700);
             d.label(track->artist, {604, 382 + offsetY, 396, 38}, Size::Title, p.dim, Face::Display, Align::Left, false, true, 600);
             d.label(track->album, {604, 435 + offsetY, 396, 38}, Size::Title, p.muted, Face::Display, Align::Left, false, true, 500);
@@ -447,7 +445,7 @@ void drawWaveform(Draw& d, const Player& player, const std::optional<MediaWavefo
         if (played >= 1.f)
             d.round({r.x, center - h / 2, played, h}, 2, alpha(p.dim, opacity));
     };
-    const auto wave = local ? decoded.value_or(MediaWaveform{}) : waveform(track);
+    const auto wave = decoded.value_or(MediaWaveform{});
     const auto displayLevel = [local](float level) {
         if (!local)
             return level;

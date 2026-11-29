@@ -107,8 +107,8 @@ const Palette& colors(Theme theme, int accent)
     return obsidian[idx];
 }
 
-Draw::Draw(SDL_Renderer* target, std::filesystem::path directory)
-    : renderer(target), fontPath(std::move(directory))
+Draw::Draw(SDL_Renderer* target, std::filesystem::path directory, CoverLoader& coverLoader)
+    : renderer(target), fontPath(std::move(directory)), covers(coverLoader)
 {
     const auto limit = SDL_GetNumberProperty(SDL_GetRendererProperties(renderer),
                                              SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
@@ -676,13 +676,15 @@ void Draw::icon(std::string_view name, Rect r, Color tint, int pixelSize, float 
 
 SDL_Texture* Draw::localCover(const Track& track, int side)
 {
-    const auto key = std::pair(std::string(track.visualKey), side);
+    if (track.visualKey.empty() || track.path.empty())
+        return nullptr;
+    const CoverLoader::Key key{std::string(track.visualKey), side};
     if (auto found = localCovers.find(key); found != localCovers.end()) {
         found->second.used = ++coverTick;
         return found->second.image.get();
     }
-    const auto file = cachedArtwork(track.visualKey, track.path);
-    if (!file || file->empty())
+    const auto image = covers.get(key, track.path);
+    if (!image || (*image && coverUploaded))
         return nullptr;
     if (localCovers.size() >= 64) {
         const auto oldest = std::ranges::min_element(localCovers, {}, [](const auto& entry) { return entry.second.used; });
@@ -690,21 +692,9 @@ SDL_Texture* Draw::localCover(const Track& track, int side)
     }
     auto& cover = localCovers[key];
     cover.used = ++coverTick;
-    auto* io = SDL_IOFromFile(file->string().c_str(), "rb");
-    if (!io)
-        return nullptr;
-    const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> source(IMG_Load_IO(io, true), SDL_DestroySurface);
-    if (!source)
-        return nullptr;
-    const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> image(
-        SDL_CreateSurface(side, side, SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
-    if (!image)
-        return nullptr;
-    const int size = std::min(source->w, source->h);
-    const SDL_Rect crop{(source->w - size) / 2, (source->h - size) / 2, size, size};
-    SDL_SetSurfaceBlendMode(source.get(), SDL_BLENDMODE_NONE);
-    if (SDL_BlitSurfaceScaled(source.get(), &crop, image.get(), nullptr, SDL_SCALEMODE_LINEAR)) {
-        cover.image.reset(SDL_CreateTextureFromSurface(renderer, image.get()));
+    if (*image) {
+        coverUploaded = true;
+        cover.image.reset(SDL_CreateTextureFromSurface(renderer, image->get()));
         if (cover.image)
             SDL_SetTextureScaleMode(cover.image.get(), SDL_SCALEMODE_LINEAR);
     }
@@ -713,30 +703,35 @@ SDL_Texture* Draw::localCover(const Track& track, int side)
 
 void Draw::art(const Track* track, Rect r, float corner)
 {
-    const bool hero = r.w == 544;
-    const int side = hero ? 544 : 256;
-    SDL_Texture* cover = nullptr;
-    if (track && !track->path.empty()) {
-        cover = localCover(*track, side);
-        track = nullptr;
+    if (SDL_RenderClipEnabled(renderer)) {
+        SDL_Rect clip;
+        if (SDL_GetRenderClipRect(renderer, &clip)) {
+            const Rect visible{static_cast<float>(clip.x), static_cast<float>(clip.y),
+                               static_cast<float>(clip.w), static_cast<float>(clip.h)};
+            if (!SDL_HasRectIntersectionFloat(&r, &visible))
+                return;
+        }
     }
+    const bool hero = r.w == 544;
+    const int coverSide = static_cast<int>(r.w) - (hero ? 4 : 0);
+    SDL_Texture* cover = track ? localCover(*track, coverSide) : nullptr;
     if (!cover) {
         if (corner <= 0) {
-            artwork(track, r);
+            artwork(r);
             return;
         }
-        const auto key = track ? std::tuple(track->art, track->colors, Theme::Obsidian, 0, side)
-            : std::tuple(std::string_view(), std::array<std::string_view, 3>{}, theme, accentIndex, side);
+        const int side = hero ? 544 : 256;
+        const auto key = std::tuple(theme, accentIndex, side);
         auto found = artCache.find(key);
         if (found == artCache.end()) {
             auto* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, side, side);
             if (!texture) {
-                artwork(track, r);
+                artwork(r);
                 return;
             }
             auto* prev = SDL_GetRenderTarget(renderer);
             SDL_SetRenderTarget(renderer, texture);
-            artwork(track, {0, 0, static_cast<float>(side), static_cast<float>(side)});
+            artwork({0, 0, static_cast<float>(side), static_cast<float>(side)});
             SDL_SetRenderTarget(renderer, prev);
             found = artCache.emplace(key, texture).first;
         }
@@ -796,50 +791,15 @@ void Draw::vuDial(Rect area)
         frame(area, 16, p().vuBase, p().strong);
 }
 
-void Draw::artwork(const Track* track, Rect r)
+void Draw::artwork(Rect r)
 {
-    const auto x = [&](float pos) { return r.x + r.w * pos; };
-    const auto y = [&](float pos) { return r.y + r.h * pos; };
-    if (!track) {
-        rect(r, p().card);
-        circle(x(.5f), y(.5f), r.w * .24f, p().border);
-        circle(x(.5f), y(.5f), r.w * .233f, p().card);
-        circle(x(.5f), y(.5f), r.w * .062f, p().border);
-        circle(x(.5f), y(.5f), r.w * .055f, p().card);
-        return;
-    }
-    const auto a = color(track->colors[0]), b = color(track->colors[1]), c = color(track->colors[2]);
-    gradient(r, b, color(0x08090c), true);
-    if (track->art == "bauhaus-amber") {
-        circle(x(.56f), y(.48f), r.w * .34f, a);
-        rect({x(.12f), y(.62f), r.w * .44f, r.h * .24f}, c);
-        ring(x(.56f), y(.48f), r.w * .18f, r.w * .048f, b);
-        rect({x(.12f), y(.14f), r.w * .14f, r.h * .34f}, b);
-    } else if (track->art == "vinyl-sage") {
-        for (int groove = 0; groove < 9; ++groove) {
-            const float radius = r.w * (.44f - groove * .036f);
-            ring(x(.5f), y(.5f), radius, std::max(1.f, r.w * .005f), alpha(color(0xffffff), .14f));
-        }
-        circle(x(.5f), y(.5f), r.w * .18f, a);
-        circle(x(.5f), y(.5f), r.w * .045f, b);
-    } else if (track->art == "vfd-grid") {
-        for (int i = 1; i < 10; ++i) {
-            rect({x(i * .1f), r.y, 2, r.h}, alpha(a, .24f));
-            rect({r.x, y(i * .1f), r.w, 2}, alpha(a, .24f));
-        }
-        for (int i = 0; i < 7; ++i) {
-            const float h = r.h * (.2f + std::abs(std::sin(i * .9f)) * .5f);
-            rect({x(.14f + i * .108f), y(.84f) - h, r.w * .072f, h}, a);
-        }
-        rect({x(.14f), y(.15f), r.w * .72f, r.h * .038f}, c);
-    } else {
-        rect(r, b);
-        for (int ix = 0; ix < 6; ++ix)
-            for (int iy = 0; iy < 6; ++iy)
-                circle(x(.18f + ix * .064f), y(.18f + iy * .064f), r.w * .015f, c);
-        circle(x(.68f), y(.66f), r.w * .21f, a);
-        rect({x(.14f), y(.78f), r.w * .34f, r.h * .045f}, c);
-    }
+    const float x = r.x + r.w / 2;
+    const float y = r.y + r.h / 2;
+    rect(r, p().card);
+    circle(x, y, r.w * .24f, p().border);
+    circle(x, y, r.w * .233f, p().card);
+    circle(x, y, r.w * .062f, p().border);
+    circle(x, y, r.w * .055f, p().card);
 }
 
 void Draw::texture(SDL_Texture* value, Rect target, float opacity, float rotation)

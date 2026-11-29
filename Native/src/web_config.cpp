@@ -53,6 +53,7 @@ bool validLibrarySyncUrl(std::string_view url)
 #include <charconv>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <locale>
 #include <mutex>
 #include <new>
@@ -78,9 +79,11 @@ constexpr std::array<std::string_view, static_cast<size_t>(WebSetting::Count)> s
 constexpr std::array<int, settingNames.size()> settingMax{2, 6, 1, 1, 1, 3, 2, 1};
 constexpr std::array<std::string_view, 7> playbackNames{"previous", "play", "pause", "next", "seek", "volume", "mute"};
 
-bool acceptsHost(MHD_Connection* connection, std::string_view host, std::string_view machineHost)
+bool acceptsHost(MHD_Connection* connection, std::string_view host, std::string_view machineHost,
+                 std::string_view forwardedLoopbackHost)
 {
-    if (!machineHost.empty() && host == machineHost)
+    if ((!machineHost.empty() && host == machineHost) ||
+        (!forwardedLoopbackHost.empty() && host == forwardedLoopbackHost))
         return true;
     const auto* info = MHD_get_connection_info(connection, MHD_CONNECTION_INFO_CONNECTION_FD);
     if (!info)
@@ -374,7 +377,7 @@ struct Request {
 
 struct WebConfig::Server {
     MHD_Daemon* daemon = nullptr;
-    std::string machineHost, failure;
+    std::string machineHost, forwardedLoopbackHost, failure;
     std::mutex mutex;
     std::string state;
     std::string debugState;
@@ -583,7 +586,7 @@ struct WebConfig::Server {
     MHD_Result route(MHD_Connection* connection, std::string_view path, std::string_view method, std::string_view body)
     {
         const auto requestHost = header(connection, "Host");
-        if (!acceptsHost(connection, requestHost, machineHost))
+        if (!acceptsHost(connection, requestHost, machineHost, forwardedLoopbackHost))
             return errorResponse(connection, 403, "Open Web Config using the DeckDS IP address and port 8080.");
         const char* cookie = MHD_lookup_connection_value(connection, MHD_COOKIE_KIND, sessionCookie);
         const std::string_view token = cookie ? cookie : "";
@@ -759,6 +762,10 @@ bool WebConfig::start(const std::filesystem::path& preferences, const WebConfigS
                                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         server->machineHost += ':' + std::to_string(port);
     }
+    if (const char* setting = std::getenv("DECKDS_WEB_FORWARD_PORT")) {
+        if (const auto forwardPort = number<unsigned short>(setting); forwardPort && *forwardPort != 0)
+            server->forwardedLoopbackHost = "127.0.0.1:" + std::to_string(*forwardPort);
+    }
     sockaddr_in bindAddress{};
     bindAddress.sin_family = AF_INET;
     bindAddress.sin_port = htons(port);
@@ -782,6 +789,7 @@ void WebConfig::stop()
     if (server->daemon)
         MHD_stop_daemon(std::exchange(server->daemon, nullptr));
     server->machineHost.clear();
+    server->forwardedLoopbackHost.clear();
     server->failure.clear();
     server->commands.clear();
     server->playbackTrackId.clear();
