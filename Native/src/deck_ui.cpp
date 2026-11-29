@@ -1933,7 +1933,7 @@ void DeckUi::overlay(Draw& d)
             button(d, {848, y + 16, 136, 72}, Action::CarAudioToggle, i, {}, enabled ? "On" : "Off",
                    false, enabled, 32, p.elevated, std::nullopt, 0, 14, false, Size::Body);
         }
-        d.label("Off requests iPhone audio the next time CarPlay connects", {40, 700, 948, 50}, Size::Sub, p.dim);
+        d.label("All off requests iPhone audio at the next connection", {40, 700, 948, 50}, Size::Sub, p.dim);
         return;
     }
 

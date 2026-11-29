@@ -1069,6 +1069,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
 #ifdef DECKDS_CARPLAY
     Window* const carPlayWindow = nibosShortcuts || carPlayPreview ? windows.back().get() : nullptr;
     const auto carPlayVisible = [carPlayWindow] { return carPlayWindow && carPlayWindow->showingCarPlay; };
+    const Uint32 carPlayFrameEvent = carPlayWindow ? SDL_RegisterEvents(1) : 0;
     const auto carAudioFile = preferences.empty() ? std::filesystem::path{} : preferences / "car-audio.conf";
     bool carVolumesLoaded = false;
     const auto configureCarAudio = [&] {
@@ -1095,7 +1096,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     };
     if (carPlayWindow) {
         app.carPlayEnabled = true;
-        carPlayWindow->carPlay = std::make_unique<carplayds::Panel>();
+        carPlayWindow->carPlay = std::make_unique<carplayds::Panel>(carPlayFrameEvent);
         if (std::ifstream route(carAudioFile); route) {
             std::string output, calls;
             route >> output >> calls;
@@ -1123,17 +1124,28 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     while (running) {
         SDL_Event event;
 #ifdef DECKDS_CARPLAY
+        const Uint64 frameDeadline = tick + activeFrameNs;
+        bool presentedCarPlayEarly = false;
         const auto pollEvent = [&] {
             if (SDL_PollEvent(&event))
                 return true;
             if (!running || !carPlayVisible() || app.displaysOff())
                 return false;
             const Uint64 now = SDL_GetTicksNS();
-            const Uint64 deadline = tick + activeFrameNs;
-            const auto waitMs = now < deadline ? static_cast<int>((deadline - now) / 1'000'000ULL) : 0;
+            const auto waitMs = now < frameDeadline ? static_cast<int>((frameDeadline - now) / 1'000'000ULL) : 0;
             return waitMs > 0 && SDL_WaitEventTimeout(&event, waitMs);
         };
         while (pollEvent()) {
+            if (carPlayFrameEvent && event.type == carPlayFrameEvent) {
+                carPlayWindow->carPlay->acknowledgeFrameEvent();
+                // Keep the DeckDS update on schedule even when frames arrive in bursts.
+                if (running && !presentedCarPlayEarly && carPlayVisible() && !app.displaysOff() &&
+                    SDL_GetTicksNS() < frameDeadline) {
+                    carPlayWindow->render(app);
+                    presentedCarPlayEarly = true;
+                }
+                continue;
+            }
 #else
         while (SDL_PollEvent(&event)) {
 #endif
@@ -1690,7 +1702,16 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             nextDebugPublish = now + 1'000'000'000ULL;
         }
         bool framePresented = true;
+#ifdef DECKDS_CARPLAY
+        const bool projectFirst = carPlayVisible() && !app.displaysOff();
+        if (projectFirst)
+            framePresented = carPlayWindow->render(app);
+#endif
         for (const auto& window : windows) {
+#ifdef DECKDS_CARPLAY
+            if (projectFirst && window.get() == carPlayWindow)
+                continue;
+#endif
             if (window->kind == Window::Pane::Both)
                 window->studio.update(app, dt);
             framePresented = window->render(app) && framePresented;
