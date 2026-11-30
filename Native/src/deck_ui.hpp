@@ -16,7 +16,6 @@ class DeckUi {
 public:
     enum class Tab { Deck, Albums, Artists, Playlists, Songs, Queue };
     struct MusicScan {
-        bool inBackground;
         MusicScanMode mode;
         size_t checked = 0, total = 0;
         Uint64 started = SDL_GetTicks();
@@ -40,6 +39,7 @@ public:
     bool carPlayAudioEnabled = true;
     std::array<int, 4> carPlayVolume{95, 95, 95, 95};
     bool carPlayResumeRequested = false;
+    static constexpr char noMediaFile[] = "No media file";
     std::string mediaStatus;
     std::optional<MusicScan> musicScan;
     std::optional<MusicScanMode> musicRescanRequested;
@@ -83,7 +83,7 @@ public:
     size_t missingMusicFiles() const { return missingFileCount; }
     uint64_t missingMusicReview() const { return missingReview; }
     bool removingMusicFiles() const { return removingMissingFiles; }
-    void askRemoveMissingFiles(size_t count);
+    void reportMissingFiles(size_t count);
     void answerMissingFiles(bool remove);
     void dismissMissingFiles();
     void removeMediaTracks(std::span<const std::string> ids);

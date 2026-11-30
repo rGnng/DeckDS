@@ -93,6 +93,14 @@
               <button id="quick" class="btn btn-sm btn-primary" type="button" disabled>Quick Scan</button>
               <button id="full" class="btn btn-sm btn-outline-secondary" type="button" disabled>Full Scan</button>
             </div>
+            <section class="border-top pt-2 mt-2 d-flex align-items-center justify-content-between gap-2" aria-labelledby="cache-heading">
+              <div class="overflow-hidden flex-grow-1">
+                <h3 class="h6 mb-0" id="cache-heading">Cache path</h3>
+                <p id="cache-path" class="small text-body-secondary text-truncate mb-0">Unavailable</p>
+              </div>
+              <button id="cache-edit" class="btn btn-sm btn-outline-secondary" type="button"
+                      aria-label="Edit cache path" aria-haspopup="dialog" disabled>Edit</button>
+            </section>
             <section class="border-top pt-2 mt-2" id="review" aria-labelledby="review-heading" hidden>
               <h3 class="h6 mb-1" id="review-heading">Missing Files</h3>
               <p class="mb-1" id="missing"></p>
@@ -263,6 +271,20 @@
         <button id="library-delete-confirm" type="button" class="btn btn-outline-danger">Delete Library</button>
       </div>
     </div>
+  </dialog>
+  <dialog id="cache-dialog" aria-labelledby="cache-dialog-heading">
+    <form id="cache-form" class="p-3 p-sm-4">
+      <h2 class="h5 mb-3" id="cache-dialog-heading">Edit cache path</h2>
+      <label class="form-label" for="cache-input">Artwork and waveform cache folder</label>
+      <input class="form-control" id="cache-input" maxlength="4096" autocomplete="off" spellcheck="false"
+             aria-describedby="cache-hint" autofocus>
+      <p id="cache-hint" class="small text-body-secondary mt-2 mb-0">Leave empty to use the default folder.</p>
+      <p id="cache-error" class="library-feedback small text-danger text-truncate mb-0" role="alert"></p>
+      <div class="d-flex justify-content-end gap-2 mt-2">
+        <button class="btn btn-outline-secondary" type="button" id="cache-cancel">Cancel</button>
+        <button class="btn btn-primary" type="submit" id="cache-save">Save</button>
+      </div>
+    </form>
   </dialog>
   <dialog id="ota-dialog" aria-labelledby="ota-heading">
     <form id="ota-form" class="p-3 p-sm-4">

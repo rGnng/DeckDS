@@ -639,13 +639,38 @@ void saveWebUrl(WebConfigState::UrlSetting& setting, const std::filesystem::path
         setting.error = error;
 }
 
+WebConfigState::LibraryConfig::Cache loadMediaCache(const std::filesystem::path& file,
+                                                   const std::filesystem::path& preferences)
+{
+    WebConfigState::LibraryConfig::Cache setting;
+    setting.defaultPath = preferences.string();
+    if (std::ifstream input(file, std::ios::binary); input) {
+        std::string value(webCachePathLimit + 1, '\0');
+        input.read(value.data(), value.size());
+        value.resize(input.gcount());
+        if (!input.bad() && value == "tf2") {
+            setting.path = "/mnt/ds/.deckds-cache";
+            savePreviewSettings(file, setting.path);
+        } else if (!input.bad() && validLibraryCachePath(value)) {
+            setting.path = std::move(value);
+        }
+    }
+    return setting;
+}
+
+void applyMediaCachePath(const WebConfigState::LibraryConfig::Cache& setting)
+{
+    const auto path = std::filesystem::path(setting.path.empty() ? setting.defaultPath : setting.path).lexically_normal();
+    setMediaCacheDirectory(path);
+}
+
 struct LibraryConfigResult {
     std::vector<MusicFolder> folders;
     std::optional<MusicRelocation> relocation{};
     std::optional<MediaLibrary> catalog{};
     MusicIdAliases aliases{};
     std::string backup, message;
-    bool rescan = false, deleted = false;
+    bool rescan = false;
 };
 
 int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
@@ -754,6 +779,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
 #endif
     WebWifiSetup webWifi;
     const auto preferences = previewPreferences();
+    const auto cacheFile = preferences.empty() ? std::filesystem::path{} : preferences / "cache-storage";
     const auto otaFile = preferences.empty() ? std::filesystem::path{} : preferences / "ota-url";
     const auto syncFile = preferences.empty() ? std::filesystem::path{} : preferences / "library-sync-url";
     auto ota = loadWebUrl(otaFile, validOtaUrl);
@@ -768,6 +794,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     std::filesystem::path settingsPath;
     MusicIdAliases aliases;
     WebConfigState::LibraryConfig libraryConfig;
+    libraryConfig.cache = loadMediaCache(cacheFile, preferences);
+    applyMediaCachePath(libraryConfig.cache);
     libraryConfig.supported = !bluetoothDemo && mediaSupported() && !database.empty();
     const auto setFolders = [&](std::vector<MusicFolder> folders) {
         libraryConfig.folders = std::move(folders);
@@ -812,7 +840,6 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         scanThread = std::jthread(std::move(task));
         return result;
     };
-    bool libraryReady = true;
     const auto clearLibraryPreview = [&] {
         relocationPreview.reset();
         libraryConfig.preview.reset();
@@ -824,7 +851,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         clearLibraryPreview();
         app.mediaStatus.clear();
         libraryMessage.clear();
-        app.musicScan = DeckUi::MusicScan{libraryReady, mode};
+        app.musicScan = DeckUi::MusicScan{mode};
         scanProgress.checked.store(0, std::memory_order_relaxed);
         scanProgress.total.store(0, std::memory_order_relaxed);
         musicScan = startMusicJob([&scanProgress, database](std::stop_token stop) {
@@ -852,16 +879,12 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 bootStatus(libraryStep, Status::Checking);
                 presentBoot();
                 auto catalog = loadMusicIndex(database);
-                libraryReady = !catalog.files.empty();
                 app.useMediaLibrary(std::move(catalog));
                 bootStatus(libraryStep, Status::Ok, std::to_string(app.player.activeLibrarySize()) + " TRACKS");
                 libraryStep = Step::Playback;
                 aliases = musicIdAliases(database);
-                const bool loaded = libraryReady && loadSettings();
-                if (libraryReady)
-                    bootStatus(libraryStep, loaded ? Status::Ok : Status::Warning, loaded ? "" : "NO SAVED STATE");
-                else
-                    bootStatus(libraryStep, Status::Warning, "LIBRARY EMPTY");
+                const bool loaded = loadSettings();
+                bootStatus(libraryStep, loaded ? Status::Ok : Status::Warning, loaded ? "" : "NO SAVED STATE");
                 if (loaded && initializedNamespaces && !savePreviewSettings(settingsPath, previewState()))
                     libraryConfig.error = "Library namespaces initialized. DeckDS could not save the playback settings.";
                 startMusicScan();
@@ -951,7 +974,6 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 result.aliases = musicIdAliases(database);
                 result.backup = backup.string();
                 result.rescan = relocation.has_value();
-                result.deleted = deleting;
                 result.message = result.rescan ? "Library relocated." : deleting ? "Library deleted." : "ReKey complete.";
                 return result;
             });
@@ -1511,6 +1533,21 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                     saveWebUrl(ota, otaFile, command.url, "DeckDS could not save the OTA URL.");
                     nextWebPublish = 0;
                     break;
+                case Type::LibraryCachePath: {
+                    auto& cache = libraryConfig.cache;
+                    ++cache.revision;
+                    cache.error.clear();
+                    if (command.target != cache.path) {
+                        if (!cacheFile.empty() && savePreviewSettings(cacheFile, command.target)) {
+                            cache.path = std::move(command.target);
+                            applyMediaCachePath(cache);
+                        } else {
+                            cache.error = "DeckDS could not save the cache path.";
+                        }
+                    }
+                    nextWebPublish = 0;
+                    break;
+                }
                 case Type::WifiScan:
                 case Type::WifiConnect:
                 case Type::WifiConnectManual:
@@ -1562,7 +1599,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 if (!choice->path.empty()) {
                     auto selected = availableMusicPath(choice->path);
                     if (!selected.empty()) {
-                        if (libraryReady && !settingsPath.empty())
+                        if (!settingsPath.empty())
                             saveChangedSettings();
                         WebConfigCommand command{WebConfigCommand::Type::LibraryAdd};
                         command.target = selected.string();
@@ -1642,17 +1679,15 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 if (result.catalog) {
                     const auto before = previewState();
                     aliases = std::move(result.aliases);
-                    libraryReady = !result.catalog->files.empty();
                     app.useMediaLibrary(std::move(*result.catalog));
                     std::istringstream snapshot(before);
                     app.loadPreview(snapshot, aliases);
-                    if ((libraryReady || result.deleted) && !savePreviewSettings(settingsPath, previewState()))
+                    if (!savePreviewSettings(settingsPath, previewState()))
                         libraryConfig.error = "Library updated. DeckDS could not save the playback settings.";
                     else
                         savedSettings = previewState();
                 } else if (firstLibrary) {
-                    libraryReady = false;
-                    app.useMediaLibrary({});
+                    app.player.setMediaLibrary({});
                 }
                 libraryConfig.message = std::move(result.message);
                 libraryConfig.backup = std::move(result.backup);
@@ -1676,29 +1711,19 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                         libraryMessage = std::to_string(library.unavailable) +
                             (library.unavailable == 1 ? " music folder unavailable." : " music folders unavailable.");
                     else
-                        libraryMessage = library.files.empty() ? "No playable music files found." : "";
-                    if (libraryReady) {
-                        app.player.refreshMediaLibrary(std::move(library));
-                    } else if (library.files.empty()) {
-                        app.mediaStatus = "No playable music files found";
-                    } else {
-                        app.useMediaLibrary(std::move(library));
-                        app.mediaStatus.clear();
-                        loadSettings();
-                        savedSettings = previewState();
-                        libraryReady = true;
-                    }
+                        libraryMessage = library.files.empty() ? DeckUi::noMediaFile : "";
+                    app.mediaStatus = libraryMessage;
+                    app.player.refreshMediaLibrary(std::move(library));
                     if (!missing.empty()) {
                         libraryMessage.clear();
                         pendingMissingPaths = std::move(missing);
-                        app.askRemoveMissingFiles(pendingMissingPaths.size());
+                        app.reportMissingFiles(pendingMissingPaths.size());
                     }
                 } catch (const std::exception& error) {
                     SDL_Log("Music library scan failed: %s", error.what());
                     libraryMessage = "Unable to scan the music folder.";
                     libraryConfig.error = libraryMessage;
-                    if (!libraryReady)
-                        app.mediaStatus = "Unable to scan the music folder";
+                    app.mediaStatus = libraryMessage;
                 }
             } else {
                 app.musicScan->checked = scanProgress.checked.load(std::memory_order_acquire);
@@ -1707,7 +1732,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         }
         app.update(dt);
         mpris.update(!libraryJob.valid());
-        if (libraryReady && !settingsPath.empty() && now >= nextSettingsSave) {
+        if (!settingsPath.empty() && now >= nextSettingsSave) {
             saveChangedSettings();
             nextSettingsSave = now + saveInterval;
         }
@@ -1803,7 +1828,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         saveCarAudio();
 #endif
     web.stop();
-    if (libraryReady && !settingsPath.empty())
+    if (!settingsPath.empty())
         saveChangedSettings();
 
     for (const auto& [id, gamepad] : gamepads) {

@@ -88,7 +88,7 @@ constexpr float buttonPressShrink = .06f;
 constexpr float stickDeadZone = .25f;
 constexpr int firstBluetoothRow = 1;
 constexpr int audioHeaderSelection = -1;
-constexpr int quickScanOption = 70, fullScanOption = 71;
+constexpr int quickScanOption = 70, fullScanOption = 71, reviewMissingOption = 72;
 
 float scrollRailFraction(Rect rail, float y)
 {
@@ -550,11 +550,7 @@ void DeckUi::lower(Draw& d)
     }
     d.clear(d.p().bg);
     tabs(d);
-    if (musicScan && !musicScan->inBackground) {
-        musicScan->draw(d, {48, 322, 928, 120}, Size::Title, Size::Body);
-    } else if (!mediaStatus.empty()) {
-        d.label(mediaStatus, {48, 342, 928, 80}, Size::Title, d.p().text, Face::Display, Align::Center, true, true);
-    } else if (tab == Tab::Deck) {
+    if (tab == Tab::Deck) {
         transport(d);
     } else {
         catalog(d);
@@ -793,6 +789,10 @@ void DeckUi::transport(Draw& d)
     constexpr float titleX = 38;
     if (track)
         d.label(track->title, {titleX, 108, elapsedX - titleX - 12, 48}, Size::Body, p.text,
+                Face::Display, Align::Left, true, true);
+    else if (!mediaStatus.empty() || player.activeLibrarySize() == 0)
+        d.label(mediaStatus.empty() ? std::string_view(noMediaFile) : std::string_view(mediaStatus),
+                {titleX, 108, elapsedX - titleX - 12, 48}, Size::Body, p.muted,
                 Face::Display, Align::Left, true, true);
     d.label(elapsed, {elapsedX, 108, elapsedW, 48}, Size::Body, p.accent, Face::Mono, Align::Right, true);
     d.label(total, {totalX, 108, totalW, 48}, Size::Body, p.muted, Face::Mono, Align::Right, true);
@@ -1395,11 +1395,15 @@ void DeckUi::catalog(Draw& d)
     }
 
     if (entries.empty()) {
-        const std::string_view emptyMsg = !query.empty() ? "No matching tracks"
-            : (!root && details.back().row.source == Tab::Playlists && details.back().row.playlist < 0)
-                ? "No starred songs yet. Star any track to see it here."
-            : "Playlist is empty. Press Y on any track to add.";
-        d.label(emptyMsg, {16, top, 914, listBox.h - oskPad}, Size::Body, p.muted, Face::Display, Align::Center);
+        std::string_view emptyMsg;
+        if (!query.empty()) {
+            emptyMsg = "No matching tracks";
+        } else if (!root && details.back().row.source == Tab::Playlists) {
+            emptyMsg = details.back().row.playlist < 0 ? "No starred songs yet. Star any track to see it here."
+                                                       : "Playlist is empty. Press Y on any track to add.";
+        }
+        if (!emptyMsg.empty())
+            d.label(emptyMsg, {16, top, 914, listBox.h - oskPad}, Size::Body, p.muted, Face::Display, Align::Center);
     }
 
     for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
@@ -1408,7 +1412,7 @@ void DeckUi::catalog(Draw& d)
         if (cell.y + cell.h <= top || cell.y >= maxBottom)
             continue;
         if (row.queuePart == QueuePart::EmptyUpNext) {
-            d.label("Up Next is empty", cell, Size::Body, p.muted,
+            d.label("Empty", cell, Size::Body, p.muted,
                     Face::Display, Align::Center);
             continue;
         }
@@ -1974,10 +1978,6 @@ void DeckUi::overlay(Draw& d)
         d.rect(fullPanel, color(0x08090c, 214));
         d.frame({62, 284, 900, 276}, d.vfd() ? 2 : 22, p.card, p.strong);
         d.label("Missing Files", {88, 306, 760, 44}, Size::Title, p.text, Face::Display, Align::Left, true);
-        if (removingMissingFiles) {
-            d.label("Removing entries…", {88, 370, 848, 60}, Size::Body, p.dim);
-            return;
-        }
         const auto count = std::to_string(missingFileCount) +
                            (missingFileCount == 1 ? " file was not found." : " files were not found.");
         d.label(count, {88, 366, 848, 36}, Size::Body, p.text, Face::Display, Align::Left, true);
@@ -2131,7 +2131,10 @@ void DeckUi::overlay(Draw& d)
                         std::nullopt, focus && libraryScanFocus == 0, enabled);
                 segment({332, cy + 54, 284, 64}, fullScanOption, "Full Scan", false,
                         std::nullopt, focus && libraryScanFocus == 1, enabled);
-                segment({626, cy + 54, 284, 64}, 0, "Sync", false, std::nullopt, false, false);
+                const bool canReview = musicRemovalPending() && !removingMissingFiles;
+                const std::string_view label = removingMissingFiles ? "Removing…" : canReview ? "Review Missing" : "Sync";
+                segment({626, cy + 54, 284, 64}, reviewMissingOption, label, false, std::nullopt,
+                        canReview && keypad && sheetSelection == LibraryScanRow, canReview);
             }
         }
         d.unclip();
@@ -2438,8 +2441,7 @@ void DeckUi::scrollWithStick(float seconds)
         targetSettingsScroll(scrollBy(settingsScroll, settingsLimit), false);
     } else if (sheet == Sheet::Output || sheet == Sheet::Info) {
         sheetListScroll = scrollBy(sheetListScroll, sheetListLimit);
-    } else if (sheet == Sheet::None && tab != Tab::Deck && mediaStatus.empty() &&
-               (!musicScan || musicScan->inBackground)) {
+    } else if (sheet == Sheet::None && tab != Tab::Deck) {
         const float next = scrollBy(scroll, scrollLimit, catalogScrollStart());
         if (next != scroll) {
             targetScroll(next, false);
@@ -3286,6 +3288,12 @@ void DeckUi::activate(Action action, int data)
                     libraryScanFocus = data - quickScanOption;
                     musicRescanRequested = data == quickScanOption ? MusicScanMode::Quick : MusicScanMode::Full;
                 }
+            } else if (data == reviewMissingOption && musicRemovalPending() && !removingMissingFiles) {
+                cancelInput();
+                sheetBeforeMissingFiles = sheet;
+                selectionBeforeMissingFiles = sheetSelection;
+                sheet = Sheet::MissingFiles;
+                sheetSelection = 0;
 #if DECKDS_ENABLE_SET_CLOCK
             } else if (data >= 60 && data <= 64) {
                 clockBtnFocus = data - 60;
@@ -3917,11 +3925,13 @@ void DeckUi::sheetKey(SDL_Keycode value)
                 activate(Action::Option, confirm(value) ? (player.sfxSpeaker ? 30 : 31) : (delta < 0 ? 30 : 31));
             } else if (sheetSelection == LidCloseRow) {
                 activate(Action::Option, confirm(value) ? (pocket ? 4 : 3) : (delta < 0 ? 3 : 4));
-            } else if (sheetSelection == LibraryScanRow && canScanMusic()) {
-                if (confirm(value))
-                    activate(Action::Option, quickScanOption + libraryScanFocus);
-                else
+            } else if (sheetSelection == LibraryScanRow) {
+                if (confirm(value)) {
+                    const int option = musicRemovalPending() ? reviewMissingOption : quickScanOption + libraryScanFocus;
+                    activate(Action::Option, option);
+                } else if (canScanMusic()) {
                     libraryScanFocus = value == SDLK_LEFT ? 0 : 1;
+                }
             }
         }
         return;
@@ -4219,13 +4229,14 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         clockRow = sheet == Sheet::Settings && sheetSelection == SetClockRow;
 #endif
         const bool libraryRow = sheet == Sheet::Settings && sheetSelection == LibraryScanRow;
+        const int libraryOption = musicRemovalPending() ? reviewMissingOption : quickScanOption + libraryScanFocus;
         const bool adjustsSetting = sheet == Sheet::Settings && !clockRow && !libraryRow &&
                                     (value == SDLK_LEFT || value == SDLK_RIGHT);
         if (isConfirm || adjustsSetting) {
             if (repeated)
                 return;
             const int target = clockRow ? 60 + clockBtnFocus
-                                        : libraryRow ? quickScanOption + libraryScanFocus : sheetSelection;
+                                        : libraryRow ? libraryOption : sheetSelection;
             const bool isStar = isConfirm && ((sheet == Sheet::Track && target >= 0 &&
                 target < static_cast<int>(options().size()) && options()[target].id == OptStar) ||
                 (sheet == Sheet::Playlist && target == 0));
@@ -4234,9 +4245,10 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
                 player.chime("", false);
             beginTwoStep(isStar ? "NONE" : voice, isConfirm ? Action::Option : Action::None, target,
                          [this, value, shown = sheet, row = sheetSelection, clockRow, clockFocus = clockBtnFocus,
-                          libraryRow, scanFocus = libraryScanFocus] {
+                          libraryRow, libraryOption] {
+                const int currentLibraryOption = musicRemovalPending() ? reviewMissingOption : quickScanOption + libraryScanFocus;
                 if (sheet == shown && sheetSelection == row && (!clockRow || clockBtnFocus == clockFocus) &&
-                    (!libraryRow || libraryScanFocus == scanFocus))
+                    (!libraryRow || currentLibraryOption == libraryOption))
                     sheetKey(value);
             });
         } else {
@@ -4363,15 +4375,8 @@ void DeckUi::useMediaLibrary(MediaLibrary library)
     settleTab();
 }
 
-void DeckUi::askRemoveMissingFiles(size_t count)
+void DeckUi::reportMissingFiles(size_t count)
 {
-    cancelInput();
-    if (input != Input::None)
-        closeInput(false);
-    sheetBeforeMissingFiles = sheet;
-    selectionBeforeMissingFiles = sheetSelection;
-    sheet = Sheet::MissingFiles;
-    sheetSelection = 0;
     missingFileCount = count;
     ++missingReview;
 }
@@ -4381,23 +4386,31 @@ void DeckUi::answerMissingFiles(bool remove)
     if (!musicRemovalPending() || removingMissingFiles)
         return;
     musicMissingDecision = remove;
-    if (remove)
+    if (remove) {
         removingMissingFiles = true;
-    else
+        if (sheet == Sheet::MissingFiles) {
+            sheet = sheetBeforeMissingFiles;
+            sheetSelection = selectionBeforeMissingFiles;
+        }
+    } else {
         dismissMissingFiles();
+    }
 }
 
 void DeckUi::dismissMissingFiles()
 {
-    sheet = sheetBeforeMissingFiles;
-    sheetSelection = selectionBeforeMissingFiles;
+    if (sheet == Sheet::MissingFiles) {
+        sheet = sheetBeforeMissingFiles;
+        sheetSelection = selectionBeforeMissingFiles;
+        cancelInput();
+    }
     missingFileCount = 0;
     removingMissingFiles = false;
-    cancelInput();
 }
 
 void DeckUi::removeMediaTracks(std::span<const std::string> ids)
 {
+    cancelInput();
     auto position = catalogPosition();
     const auto indices = player.removeMediaTracks(ids);
     const auto remap = [&](int old) { return old >= 0 ? indices[old] : -1; };
@@ -4426,12 +4439,13 @@ void DeckUi::removeMediaTracks(std::span<const std::string> ids)
         if (row.cover < 0 && !row.ids.empty())
             row.cover = row.ids.front();
     }
-    if (sheetBeforeMissingFiles == Sheet::Info || sheetBeforeMissingFiles == Sheet::Track ||
-        (sheetBeforeMissingFiles == Sheet::Playlist && contextTrack >= 0)) {
-        sheetBeforeMissingFiles = Sheet::None;
-        contextTrack = contextPlaylist = contextQueueIndex = -1;
-        contextQueuePart = QueuePart::None;
+    if (sheet == Sheet::Info || sheet == Sheet::Track || (sheet == Sheet::Playlist && contextTrack >= 0)) {
+        if (input != Input::None)
+            closeInput(false);
+        openSheet(Sheet::None);
     }
+    contextTrack = contextPlaylist = contextQueueIndex = -1;
+    contextQueuePart = QueuePart::None;
     touchSelectedTrack = remap(touchSelectedTrack);
     marqueeRow = -1;
     rowsValid = false;

@@ -17,8 +17,10 @@ enum class WebSetting { Theme, Brightness, Clock, Sfx, Lid, Accent, SfxVolume, S
 using WebSettings = std::array<int, static_cast<size_t>(WebSetting::Count)>;
 
 inline constexpr size_t webUrlLimit = 2048;
+inline constexpr size_t webCachePathLimit = 4096;
 bool validOtaUrl(std::string_view url);
 bool validLibrarySyncUrl(std::string_view url);
+bool validLibraryCachePath(std::string_view path);
 
 struct WebConfigState {
     struct Scan {
@@ -56,6 +58,10 @@ struct WebConfigState {
         bool supported = false, busy = false, scanning = false, demo = false, error = false;
     };
     struct LibraryConfig {
+        struct Cache {
+            std::string path, defaultPath, error;
+            uint64_t revision = 0;
+        };
         struct Preview {
             std::string destination;
             uint64_t token = 0;
@@ -63,6 +69,7 @@ struct WebConfigState {
             std::vector<std::string> unmatched;
         };
         std::vector<MusicFolder> folders;
+        Cache cache;
         std::optional<Preview> preview;
         std::optional<Scan> rekey;
         std::string message, error, backup;
@@ -133,7 +140,7 @@ struct WebPlaybackCommand {
 
 struct WebConfigCommand {
     enum class Type {
-        QuickScan, FullScan, KeepMissing, RemoveMissing, Setting, Playback, OtaUrl,
+        QuickScan, FullScan, KeepMissing, RemoveMissing, Setting, Playback, OtaUrl, LibraryCachePath,
         WifiScan, WifiConnect, WifiConnectManual, BluetoothRefreshPaired, BluetoothScan, BluetoothConnect, BluetoothForget,
         LibraryAdd, LibraryRename, LibrarySyncUrl, LibrarySetEnabled, LibraryDelete, LibraryRekey, LibraryPreviewRelocate, LibraryApply
     } type;

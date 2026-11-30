@@ -61,7 +61,7 @@ Use **Music Folder** in the preview’s left column to add a music folder. DeckD
 Under **Deck Settings → Music Library**, **Quick Scan** and **Full Scan** read tags for new files and reuse indexed metadata when both file size and modification time match. The preview’s **Rescan** button runs a quick scan. If a scan finds missing files, **Keep** leaves them in the index and marks them in Get Info. **Remove** drops the missing entries from the index.
 The **Sync** control is reserved for a later update.
 
-DeckDS reads, decodes, and resizes visible embedded or folder covers in the background. Artwork thumbnails share one compressed 256 × 256 file per source alongside the library index. The Deck waveform uses fixed-scale RMS and caches the previous track and first Up Next waveform in the background.
+DeckDS reads, decodes, and resizes visible embedded or folder covers in the background. Artwork thumbnails share one compressed 256 × 256 file per source. The Deck waveform uses fixed-scale RMS and caches the previous track and first Up Next waveform in the background. Set the folder for artwork and waveforms under **Library → Cache path** in Web Config.
 
 ### Web Config
 

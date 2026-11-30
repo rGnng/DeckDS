@@ -10,6 +10,11 @@ const seek = byId("seek");
 const volume = byId("volume");
 const mute = byId("mute");
 const otaEdit = byId("ota-edit");
+const cacheEdit = byId("cache-edit");
+const cacheDialog = byId("cache-dialog");
+const cacheInput = byId("cache-input");
+const cacheSave = byId("cache-save");
+const cacheCancel = byId("cache-cancel");
 const accent = byId("accent");
 const accessDialog = byId("web-password-dialog");
 const accessInput = byId("web-password-input");
@@ -195,6 +200,57 @@ function showPasswordStatus() {
   byId("web-password-status").textContent =
     accessEnabled === null ? "" : accessEnabled ? "Enabled" : "Empty";
 }
+
+function showCachePath(cache) {
+  cacheEdit.disabled = !cache?.defaultPath;
+  if (!cache) return;
+  showText("cache-path", cache.path || cache.defaultPath || "Unavailable");
+}
+
+cacheEdit.addEventListener("click", () => {
+  const cache = current?.libraryConfig?.cache;
+  if (!cache?.defaultPath) return;
+  cacheInput.value = cache.path;
+  cacheInput.placeholder = cache.defaultPath;
+  showText("cache-error", "");
+  cacheDialog.showModal();
+});
+cacheCancel.addEventListener("click", () => cacheDialog.close());
+cacheDialog.addEventListener("cancel", (event) => {
+  if (cacheSave.disabled) event.preventDefault();
+});
+byId("cache-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (cacheSave.disabled) return;
+  const cache = current?.libraryConfig?.cache;
+  if (!cache?.defaultPath) {
+    showText("cache-error", "DeckDS is unavailable.");
+    return;
+  }
+  const path = cacheInput.value;
+  const { revision } = cache;
+  cacheInput.disabled = cacheSave.disabled = cacheCancel.disabled = true;
+  showText("cache-error", "");
+  try {
+    await request("/api/library/manage/cache-path", path);
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const saved = (await refresh()).libraryConfig?.cache;
+      if (saved && saved.revision !== revision) {
+        if (saved.error) throw new Error(saved.error);
+        if (saved.path !== path) throw new Error("The saved cache path changed. Try again.");
+        cacheDialog.close();
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    throw new Error("DeckDS has not confirmed the save. Try again.");
+  } catch (error) {
+    showText("cache-error", error.message);
+  } finally {
+    cacheInput.disabled = cacheSave.disabled = cacheCancel.disabled = false;
+    if (cacheDialog.open) cacheInput.focus();
+  }
+});
 
 accessEdit.addEventListener("click", () => {
   accessInput.value = "";
@@ -528,6 +584,7 @@ function editedLibrary() {
 
 function showLibraryConfig() {
   const state = current?.libraryConfig;
+  showCachePath(state?.cache);
   const busy = !state?.supported || state.busy || libraryEditor.pending || libraryAction;
   const folders = state?.folders;
   byId("library-add").disabled = busy;

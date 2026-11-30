@@ -4,6 +4,7 @@
 #include <SDL3_image/SDL_image.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -15,12 +16,20 @@
 #include <thread>
 
 namespace {
+std::mutex cacheDirectoryMutex;
+std::filesystem::path cacheDirectory;
+std::atomic<uint64_t> cacheRevision{0};
+
 std::filesystem::path visualDirectory(const char* folder)
 {
-    const std::unique_ptr<char, decltype(&SDL_free)> preferences(SDL_GetPrefPath("DeckDS", "DeckDS"), SDL_free);
-    if (!preferences)
+    std::filesystem::path root;
+    {
+        const std::lock_guard lock(cacheDirectoryMutex);
+        root = cacheDirectory;
+    }
+    if (root.empty())
         return {};
-    auto directory = std::filesystem::path(preferences.get()) / folder;
+    const auto directory = root / folder;
     std::error_code error;
     std::filesystem::create_directories(directory, error);
     return error ? std::filesystem::path{} : directory;
@@ -29,6 +38,7 @@ std::filesystem::path visualDirectory(const char* folder)
 struct VisualRequest {
     std::string key, audioPath;
     bool prefetch;
+    uint64_t revision;
 };
 
 template<class Value>
@@ -36,11 +46,18 @@ class VisualCache {
 public:
     using Loader = Value (*)(const std::filesystem::path&, const VisualRequest&, std::stop_token);
     VisualCache(const char* folder, Loader load)
-        : worker([this, folder, load](std::stop_token stop) { run(visualDirectory(folder), load, stop); }) {}
+        : worker([this, folder, load](std::stop_token stop) { run(folder, load, stop); }) {}
 
-    std::optional<Value> get(std::string_view key, std::string_view audioPath)
+    std::optional<Value> get(std::string_view key, std::string_view audioPath, uint64_t revision = 0)
     {
         std::lock_guard lock(mutex);
+        if (revision != cacheVersion) {
+            cacheVersion = revision;
+            entries.clear();
+            requests.clear();
+            if (active)
+                active->stop.request_stop();
+        }
         const auto found = entries.find(key);
         if (found != entries.end()) {
             found->second.use = ++generation;
@@ -102,6 +119,7 @@ private:
     std::map<std::string, Entry, std::less<>> entries;
     std::optional<ActiveRequest> active;
     uint64_t generation = 0;
+    uint64_t cacheVersion = 0;
     std::jthread worker;
 
     void enqueue(std::string_view key, std::string_view audioPath, bool prefetch)
@@ -118,7 +136,7 @@ private:
             if (oldest != entries.end())
                 entries.erase(oldest);
         }
-        VisualRequest request{std::string(key), std::string(audioPath), prefetch};
+        VisualRequest request{std::string(key), std::string(audioPath), prefetch, cacheVersion};
         entries.emplace(request.key, Entry{std::nullopt, ++generation});
         if (prefetch)
             requests.push_back(std::move(request));
@@ -127,7 +145,7 @@ private:
         ready.notify_one();
     }
 
-    void run(const std::filesystem::path& directory, Loader load, std::stop_token stop)
+    void run(const char* folder, Loader load, std::stop_token stop)
     {
         while (!stop.stop_requested()) {
             VisualRequest request;
@@ -144,15 +162,17 @@ private:
             std::stop_callback cancelLoading(stop, [&] { loading.request_stop(); });
             Value value{};
             try {
-                value = load(directory, request, loading.get_token());
+                value = load(visualDirectory(folder), request, loading.get_token());
             } catch (const std::exception&) {
                 // Leave the placeholder available if the source or cache cannot be read.
             }
             std::lock_guard lock(mutex);
-            if (loading.stop_requested())
-                entries.erase(request.key);
-            else
-                entries.at(request.key).result = std::move(value);
+            if (request.revision == cacheVersion) {
+                if (loading.stop_requested())
+                    entries.erase(request.key);
+                else
+                    entries.at(request.key).result = std::move(value);
+            }
             active.reset();
         }
     }
@@ -382,6 +402,20 @@ VisualCache<MediaWaveform>& waveformCache()
 }
 }
 
+void setMediaCacheDirectory(std::filesystem::path directory)
+{
+    const std::lock_guard lock(cacheDirectoryMutex);
+    if (directory != cacheDirectory) {
+        cacheDirectory = std::move(directory);
+        cacheRevision.fetch_add(1, std::memory_order_release);
+    }
+}
+
+uint64_t mediaCacheRevision()
+{
+    return cacheRevision.load(std::memory_order_acquire);
+}
+
 struct CoverLoader::Impl {
     using Clock = std::chrono::steady_clock;
     static constexpr size_t maxQueued = 16, maxDecoded = 16;
@@ -400,7 +434,6 @@ struct CoverLoader::Impl {
 
     void run(std::stop_token stop)
     {
-        std::optional<std::filesystem::path> directory;
         while (!stop.stop_requested()) {
             Request request;
             {
@@ -417,9 +450,7 @@ struct CoverLoader::Impl {
 
             std::shared_ptr<SDL_Surface> image;
             try {
-                if (!directory)
-                    directory = visualDirectory("Artwork");
-                image = loadCover(*directory, request.key, request.path, stop);
+                image = loadCover(visualDirectory("Artwork"), request.key, request.path, stop);
             } catch (const std::exception&) {
                 // Keep the placeholder when artwork cannot be read.
             }
@@ -474,5 +505,5 @@ void prefetchWaveforms(WaveformSource next, WaveformSource previous)
 std::optional<std::filesystem::path> cachedRemoteCover(std::string_view key, std::string_view path)
 {
     static VisualCache<std::filesystem::path> covers("Artwork", loadRemoteCover);
-    return covers.get(key, path);
+    return covers.get(key, path, mediaCacheRevision());
 }

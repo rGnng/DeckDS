@@ -141,6 +141,7 @@ struct MprisPlayer::Impl {
     PlayerState state;
     std::string stoppedTrack;
     std::string artworkKey, artworkUri;
+    uint64_t artworkCacheRevision = 0;
     bool artworkPending = false, canControl = true;
 
     bool ready() const { return rootId && playerId; }
@@ -192,8 +193,10 @@ struct MprisPlayer::Impl {
             stoppedTrack.clear();
         TrackMetadata metadata;
         if (track) {
-            if (artworkKey != track->visualKey) {
+            const auto revision = mediaCacheRevision();
+            if (artworkKey != track->visualKey || artworkCacheRevision != revision) {
                 artworkKey = track->visualKey;
+                artworkCacheRevision = revision;
                 artworkUri.clear();
                 artworkPending = !artworkKey.empty();
             }

@@ -143,7 +143,7 @@ void Studio::render(Draw& d, DeckUi& ui, SDL_Window* window, SDL_Texture* upper,
             const Rect rescan{left.x, controlY, left.w, 40};
             if (ui.canScanMusic()) {
                 control(d, rescan, Kind::Rescan, 0, "Rescan");
-            } else if (ui.musicScan && ui.musicScan->inBackground) {
+            } else if (ui.musicScan) {
                 ui.musicScan->draw(d, {rescan.x - 8, rescan.y - 6, rescan.w + 16, rescan.h + 12},
                                    Size::Desktop, Size::Desktop);
             } else {
@@ -156,10 +156,8 @@ void Studio::render(Draw& d, DeckUi& ui, SDL_Window* window, SDL_Texture* upper,
     control(d, {left.x, controlY, left.w, 40}, Kind::Help, 0, "Keys", ui.showKeys);
     controlY += 48;
     if (ui.player.hasMediaLibrary()) {
-        if (ui.mediaStatus.empty() && (!ui.musicScan || ui.musicScan->inBackground)) {
-            const std::string tracks = std::to_string(ui.player.activeLibrarySize()) + " Tracks";
-            d.label(tracks, {left.x, controlY, left.w, 36}, Size::Desktop, p.dim, Face::Display, Align::Center, true);
-        }
+        const std::string tracks = std::to_string(ui.player.activeLibrarySize()) + " Tracks";
+        d.label(tracks, {left.x, controlY, left.w, 36}, Size::Desktop, p.dim, Face::Display, Align::Center, true);
     }
 
     const std::string_view caption = ui.displaysOff() ? ui.sleepMessage() :

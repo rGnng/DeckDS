@@ -43,6 +43,13 @@ bool validLibrarySyncUrl(std::string_view url)
     return url.empty() || !networkUrlScheme(url).empty();
 }
 
+bool validLibraryCachePath(std::string_view path)
+{
+    return path.empty() || (path.size() <= webCachePathLimit &&
+        std::ranges::none_of(path, [](unsigned char ch) { return ch < 32 || ch == 127; }) &&
+        std::filesystem::path(path).is_absolute());
+}
+
 #if defined(DECKDS_WEB_CONFIG)
 #include "web_password.hpp"
 
@@ -70,6 +77,7 @@ constexpr size_t requestLimit = 256;
 constexpr size_t commandLimit = 24;
 constexpr std::string_view otaUrlPath = "/api/ota/url";
 constexpr std::string_view libraryPath = "/api/library/manage/";
+constexpr std::string_view libraryCachePath = "/api/library/manage/cache-path";
 constexpr size_t libraryRequestLimit = 8192;
 constexpr std::string_view passwordPath = "/api/access/password";
 constexpr std::string_view loginPath = "/api/access/login";
@@ -216,9 +224,13 @@ void writeConnectivity(std::ostream& output, const WebConfigState& state)
     });
     output << "},\"libraryConfig\":{";
     const auto& library = state.libraryConfig;
+    const auto& cache = library.cache;
     output << "\"supported\":" << library.supported << ",\"busy\":" << library.busy
            << ",\"revision\":" << library.revision << ",\"message\":" << jsonString(library.message)
            << ",\"error\":" << jsonString(library.error) << ",\"backup\":" << jsonString(library.backup)
+           << ",\"cache\":{\"path\":" << jsonString(cache.path) << ",\"defaultPath\":" << jsonString(cache.defaultPath)
+           << ",\"revision\":" << cache.revision
+           << ",\"error\":" << jsonString(cache.error) << '}'
            << ",\"folders\":";
     writeArray(output, library.folders, [&](const auto& folder) {
         output << "{\"id\":" << jsonString(folder.id) << ",\"root\":" << jsonString(folder.root)
@@ -682,6 +694,12 @@ struct WebConfig::Server {
                 return errorResponse(connection, 400, "Enter a valid HTTP or HTTPS URL.");
             WebConfigCommand command{Type::OtaUrl};
             command.url = body;
+            commands.push_back(std::move(command));
+        } else if (path == libraryCachePath) {
+            if (!validLibraryCachePath(body))
+                return errorResponse(connection, 400, "Enter an absolute folder path on DeckDS.");
+            WebConfigCommand command{Type::LibraryCachePath};
+            command.target = body;
             commands.push_back(std::move(command));
         } else if (path.starts_with(libraryPath)) {
             return libraryCommand(connection, path.substr(libraryPath.size()), body);
