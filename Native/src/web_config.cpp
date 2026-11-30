@@ -81,6 +81,7 @@ constexpr std::string_view libraryCachePath = "/api/library/manage/cache-path";
 constexpr size_t libraryRequestLimit = 8192;
 constexpr std::string_view passwordPath = "/api/access/password";
 constexpr std::string_view loginPath = "/api/access/login";
+constexpr std::string_view screenshotPath = "/api/debug/screenshot";
 constexpr auto sessionCookie = "deckds_session";
 constexpr std::array<std::string_view, static_cast<size_t>(WebSetting::Count)> settingNames{
     "theme", "brightness", "clock", "sfx", "lid", "accent", "sfxVolume", "sfxOutput"};
@@ -356,7 +357,7 @@ MHD_Result respond(MHD_Connection* connection, unsigned status, std::string_view
     if (extraHeader)
         MHD_add_response_header(response, extraHeader, extraValue.data());
     MHD_add_response_header(response, "Content-Security-Policy",
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     const auto result = MHD_queue_response(connection, status, response);
     MHD_destroy_response(response);
@@ -394,6 +395,9 @@ struct WebConfig::Server {
     std::mutex mutex;
     std::string state;
     std::string debugState;
+    std::string screenshot;
+    uint64_t screenshotId = 0, completedScreenshotId = 0;
+    bool screenshotRequested = false;
     std::string libraryReport;
     uint64_t libraryReportToken = 0;
     std::vector<WebConfigCommand> commands;
@@ -649,6 +653,25 @@ struct WebConfig::Server {
         if (path == passwordPath)
             return accessPassword(connection, method, body);
         const std::lock_guard lock(mutex);
+        if (path == screenshotPath) {
+            if (method == "POST") {
+                if (screenshotId == completedScreenshotId) {
+                    ++screenshotId;
+                    screenshotRequested = true;
+                }
+                return respond(connection, 202, "application/json", "{\"capture\":" + std::to_string(screenshotId) + "}");
+            }
+            const char* requested = MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "capture");
+            const auto id = requested ? number<uint64_t>(requested).value_or(0) : 0;
+            if (id != 0 && id == completedScreenshotId) {
+                if (screenshot.empty())
+                    return errorResponse(connection, 503, "Unable to capture both screens.");
+                return respond(connection, 200, "image/png", screenshot);
+            }
+            if (id != 0 && id == screenshotId)
+                return respond(connection, 202, "application/json", "{}");
+            return errorResponse(connection, 404, "Screenshot unavailable. Capture again.");
+        }
         if (method == "GET") {
             if (path == "/api/state")
                 return respond(connection, 200, "application/json", state);
@@ -820,6 +843,9 @@ void WebConfig::stop()
     server->bluetoothDevices.clear();
     server->state.clear();
     server->debugState.clear();
+    server->screenshot.clear();
+    server->screenshotId = server->completedScreenshotId = 0;
+    server->screenshotRequested = false;
     server->libraryReport.clear();
     server->libraryReportToken = 0;
     server->librarySupported = server->libraryBusy = false;
@@ -851,6 +877,19 @@ void WebConfig::publishDebug(const WebDebugState& state)
     server->debugState = std::move(encoded);
 }
 
+bool WebConfig::takeScreenshotRequest()
+{
+    const std::lock_guard lock(server->mutex);
+    return std::exchange(server->screenshotRequested, false);
+}
+
+void WebConfig::publishScreenshot(std::string png)
+{
+    const std::lock_guard lock(server->mutex);
+    server->screenshot = std::move(png);
+    server->completedScreenshotId = server->screenshotId;
+}
+
 void WebConfig::publishLibraryReport(uint64_t token, std::string report)
 {
     const std::lock_guard lock(server->mutex);
@@ -874,6 +913,8 @@ void WebConfig::stop() {}
 std::string WebConfig::error() const { return {}; }
 void WebConfig::publish(const WebConfigState&) {}
 void WebConfig::publishDebug(const WebDebugState&) {}
+bool WebConfig::takeScreenshotRequest() { return false; }
+void WebConfig::publishScreenshot(std::string) {}
 void WebConfig::publishLibraryReport(uint64_t, std::string) {}
 std::vector<WebConfigCommand> WebConfig::takeCommands() { return {}; }
 #endif

@@ -165,6 +165,8 @@ public:
     std::string error() const;
     void publish(const WebConfigState& state);
     void publishDebug(const WebDebugState& state);
+    bool takeScreenshotRequest();
+    void publishScreenshot(std::string png);
     void publishLibraryReport(uint64_t token, std::string report);
     std::vector<WebConfigCommand> takeCommands();
 

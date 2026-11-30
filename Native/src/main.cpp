@@ -163,6 +163,34 @@ std::string_view debugPowerState(SDL_PowerState state)
     return "unknown";
 }
 
+using CaptureSurface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
+
+struct DebugScreens {
+    CaptureSurface top{nullptr, SDL_DestroySurface};
+    CaptureSurface bottom{nullptr, SDL_DestroySurface};
+};
+
+std::string encodeScreenshot(DebugScreens screens)
+{
+    CaptureSurface combined{SDL_CreateSurface(2048, 768, SDL_PIXELFORMAT_RGB24), SDL_DestroySurface};
+    const SDL_Rect top{0, 0, 1024, 768};
+    const SDL_Rect bottom{1024, 0, 1024, 768};
+    if (!combined || !screens.top || !screens.bottom ||
+        !SDL_SetSurfaceBlendMode(screens.top.get(), SDL_BLENDMODE_NONE) ||
+        !SDL_SetSurfaceBlendMode(screens.bottom.get(), SDL_BLENDMODE_NONE) ||
+        !SDL_BlitSurfaceScaled(screens.top.get(), nullptr, combined.get(), &top, SDL_SCALEMODE_LINEAR) ||
+        !SDL_BlitSurfaceScaled(screens.bottom.get(), nullptr, combined.get(), &bottom, SDL_SCALEMODE_LINEAR))
+        return {};
+
+    const std::unique_ptr<SDL_IOStream, decltype(&SDL_CloseIO)> stream{SDL_IOFromDynamicMem(), SDL_CloseIO};
+    if (!stream || !IMG_SavePNG_IO(combined.get(), stream.get(), false))
+        return {};
+    const auto size = SDL_GetIOSize(stream.get());
+    const auto* bytes = static_cast<const char*>(SDL_GetPointerProperty(
+        SDL_GetIOProperties(stream.get()), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, nullptr));
+    return bytes && size > 0 ? std::string(bytes, static_cast<size_t>(size)) : std::string{};
+}
+
 class Window {
 public:
     enum class Pane { Both, Upper, Lower };
@@ -319,7 +347,7 @@ public:
     }
 #endif
 
-    bool render(DeckUi& ui)
+    bool render(DeckUi& ui, DebugScreens* screenshot = nullptr)
     {
         int width = 0, height = 0, pixelWidth = 0, pixelHeight = 0;
         SDL_GetWindowSize(window, &width, &height);
@@ -335,13 +363,20 @@ public:
         const bool projecting = showingCarPlay && !ui.displaysOff();
         if (projecting) {
             const std::array size{width, height, pixelWidth, pixelHeight};
-            if (carPlayFramePresented && carPlayWindowSize == size && !carPlay->needsRedraw())
+            if (!screenshot && carPlayFramePresented && carPlayWindowSize == size && !carPlay->needsRedraw())
                 return true;
 
             SDL_SetRenderTarget(renderer, nullptr);
             SDL_SetRenderScale(renderer, pixelRatio, verticalPixelRatio);
             draw->clear(color(0x0c0d11));
             if (carPlay->render(renderer, placement)) {
+                if (screenshot) {
+                    const SDL_Rect area{static_cast<int>(placement.x * pixelRatio),
+                                        static_cast<int>(placement.y * verticalPixelRatio),
+                                        static_cast<int>(placement.w * pixelRatio),
+                                        static_cast<int>(placement.h * verticalPixelRatio)};
+                    screenshot->bottom.reset(SDL_RenderReadPixels(renderer, &area));
+                }
                 lower = placement;
                 carPlayWindowSize = size;
                 carPlayFramePresented = SDL_RenderPresent(renderer);
@@ -355,6 +390,8 @@ public:
             SDL_SetRenderTarget(renderer, top);
             SDL_SetRenderScale(renderer, 1.f, 1.f);
             ui.upper(*draw, fade);
+            if (screenshot)
+                screenshot->top.reset(SDL_RenderReadPixels(renderer, nullptr));
         }
         if (bottom) {
             SDL_SetRenderTarget(renderer, bottom);
@@ -369,6 +406,8 @@ public:
             } else
 #endif
                 ui.lower(*draw);
+            if (screenshot)
+                screenshot->bottom.reset(SDL_RenderReadPixels(renderer, nullptr));
         }
         SDL_SetRenderTarget(renderer, nullptr);
         SDL_SetRenderScale(renderer, pixelRatio, verticalPixelRatio);
@@ -1191,6 +1230,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     Uint64 nextSettingsSave = tick + saveInterval;
     Uint64 nextWebPublish = 0;
     Uint64 nextDebugPublish = 0;
+    std::future<std::string> screenshotEncoding;
     double frameMs = 0;
     int batteryPercent = -1;
     SDL_PowerState powerState = SDL_POWERSTATE_UNKNOWN;
@@ -1891,11 +1931,15 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             web.publishDebug(state);
             nextDebugPublish = now + 1'000'000'000ULL;
         }
+        std::optional<DebugScreens> screens;
+        if (web.running() && web.takeScreenshotRequest())
+            screens.emplace();
+        auto* screenshot = screens ? &*screens : nullptr;
         bool framePresented = true;
 #ifdef DECKDS_CARPLAY
         const bool projectFirst = carPlayVisible() && !app.displaysOff();
         if (projectFirst)
-            framePresented = carPlayWindow->render(app);
+            framePresented = carPlayWindow->render(app, screenshot);
 #endif
         for (const auto& window : windows) {
 #ifdef DECKDS_CARPLAY
@@ -1904,7 +1948,16 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
 #endif
             if (window->kind == Window::Pane::Both)
                 window->studio.update(app, dt);
-            framePresented = window->render(app) && framePresented;
+            framePresented = window->render(app, screenshot) && framePresented;
+        }
+        try {
+            if (screens)
+                screenshotEncoding = std::async(std::launch::async, encodeScreenshot, std::move(*screens));
+            if (screenshotEncoding.valid() && screenshotEncoding.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                web.publishScreenshot(screenshotEncoding.get());
+        } catch (const std::exception& error) {
+            SDL_Log("Debug screenshot failed: %s", error.what());
+            web.publishScreenshot({});
         }
         if (framePresented && restoreBacklight) {
             // The initial KMS modeset can overwrite the levels nibOS restored at boot.

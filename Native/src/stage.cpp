@@ -291,7 +291,7 @@ void spectrum(Draw& d, const Meter& meter)
     }
 }
 
-void drawTrackDetails(Draw& d, const Track* track, float marqueeTime, const std::optional<TrackDetailTags>& tags)
+void drawTrackDetails(Draw& d, const Track* track, const std::optional<TrackDetailTags>& tags)
 {
     const auto& p = d.p();
     d.art(track, detailArt, d.vfd() ? 2.f : 20.f, true);
@@ -314,12 +314,9 @@ void drawTrackDetails(Draw& d, const Track* track, float marqueeTime, const std:
         d.label(number, inset(badge, 8), detailMetadataSize, p.text, Face::Mono, Align::Center, true);
     }
 
-    d.label(track->title, detailTitle, Size::Display, p.text, Face::Display, Align::Left, true, true,
-            700, marqueeTime);
-    d.label(track->artist, detailArtist, Size::Title, p.dim, Face::Display, Align::Left, false, true,
-            600, marqueeTime);
-    d.label(track->album, detailAlbum, detailMetadataSize, p.muted, Face::Display, Align::Left, false, true,
-            500, marqueeTime);
+    d.label(track->title, detailTitle, Size::Display, p.text, Face::Display, Align::Left, true, true, 700);
+    d.label(track->artist, detailArtist, Size::Title, p.dim, Face::Display, Align::Left, false, true, 600);
+    d.label(track->album, detailAlbum, detailMetadataSize, p.muted, Face::Display, Align::Left, false, true, 500);
 
     auto genreLine = detailYearGenre;
     if (track->year > 0) {
@@ -331,8 +328,7 @@ void drawTrackDetails(Draw& d, const Track* track, float marqueeTime, const std:
         genreLine.w -= yearBox.w + 12;
     }
     if (tags)
-        d.label(tags->genre, genreLine, detailMetadataSize, p.dim, Face::Display, Align::Left, false, true,
-                500, marqueeTime);
+        d.label(tags->genre, genreLine, detailMetadataSize, p.dim, Face::Display, Align::Left, false, true, 500);
 
     std::string format(track->format);
     const auto appendFormat = [&](std::string_view part) {
@@ -353,7 +349,7 @@ void drawTrackDetails(Draw& d, const Track* track, float marqueeTime, const std:
             bitrate = "~" + std::to_string(averageKbps) + " kbps";
     }
     appendFormat(bitrate);
-    d.label(format, detailFormat, detailMetadataSize, p.dim, Face::Display, Align::Left, false, true, 500, marqueeTime);
+    d.label(format, detailFormat, detailMetadataSize, p.dim, Face::Display, Align::Left, false, true, 500);
 }
 }
 
@@ -407,7 +403,7 @@ void Meter::update(const Player& player, double dt, bool analyzeSpectrum)
 }
 
 void drawStage(Draw& d, const Player& player, const Meter& meter, TopView view,
-               float progressSlide, float titleMarqueeTime, const std::optional<TrackDetailTags>& tags)
+               float progressSlide, const std::optional<TrackDetailTags>& tags)
 {
     const auto& p = d.p();
     d.clear(p.bg);
@@ -426,7 +422,7 @@ void drawStage(Draw& d, const Player& player, const Meter& meter, TopView view,
         spectrum(d, meter);
         break;
     case TopView::Details:
-        drawTrackDetails(d, player.track(), titleMarqueeTime, tags);
+        drawTrackDetails(d, player.track(), tags);
         break;
     case TopView::Count:
         break;

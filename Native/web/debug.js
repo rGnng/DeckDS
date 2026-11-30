@@ -102,5 +102,48 @@ async function poll() {
   }
 }
 
+const captureButton = byId("screenshot-capture");
+let screenshotUrl;
+
+async function captureScreenshot() {
+  const endpoint = "/api/debug/screenshot";
+  const status = byId("screenshot-status");
+  captureButton.disabled = true;
+  status.textContent = "Capturing…";
+  try {
+    const queued = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "text/plain" } });
+    if (queued.status !== 202) throw new Error();
+    const { capture } = await queued.json();
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const response = await fetch(`${endpoint}?capture=${capture}`, { cache: "no-store" });
+      if (response.status === 202) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        continue;
+      }
+      if (!response.ok) throw new Error();
+      const image = byId("screenshot-image");
+      const download = byId("screenshot-download");
+      const previousUrl = screenshotUrl;
+      screenshotUrl = URL.createObjectURL(await response.blob());
+      image.src = download.href = screenshotUrl;
+      image.hidden = false;
+      download.classList.remove("disabled");
+      download.removeAttribute("aria-disabled");
+      download.removeAttribute("tabindex");
+      if (previousUrl) URL.revokeObjectURL(previousUrl);
+      status.textContent = "";
+      return;
+    }
+    status.textContent = "Capture timed out";
+  } catch {
+    status.textContent = "Capture unavailable";
+  } finally {
+    captureButton.disabled = false;
+  }
+}
+
+captureButton.addEventListener("click", captureScreenshot);
 show();
 poll();
+captureScreenshot();

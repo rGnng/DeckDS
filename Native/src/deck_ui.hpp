@@ -186,7 +186,7 @@ private:
     float deckProgressTransition = 2.f;
     std::string waveformTrackKey;
     std::optional<TrackDetailTags> detailTags;
-    float titleMarqueeTime = 0.f, detailMarqueeTime = 0.f;
+    float titleMarqueeTime = 0.f;
     std::optional<MediaWaveform> deckWaveform;
     float waveformLoadProgress = 1.f;
     std::array<float, 6> tabWidths{260, 108, 108, 108, 108, 108};

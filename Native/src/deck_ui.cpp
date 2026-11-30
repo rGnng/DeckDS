@@ -377,11 +377,9 @@ void DeckUi::update(double dt)
         waveformTrackKey = waveformKey;
         deckWaveform.reset();
         detailTags.reset();
-        titleMarqueeTime = detailMarqueeTime = 0.f;
+        titleMarqueeTime = 0.f;
     } else if (track && !displaysOff()) {
         titleMarqueeTime += step;
-        if (showing(TopView::Details))
-            detailMarqueeTime += step;
     }
     const bool waveformWasReady = !waveformChanged && (!local || deckWaveform.has_value());
     if (!displaysOff()) {
@@ -525,14 +523,14 @@ void DeckUi::upper(Draw& d, SDL_Texture* fadeLayer)
     if (stageTime < 1 && fadeLayer && stage != outgoingStage) {
         auto* target = SDL_GetRenderTarget(d.renderer);
         SDL_SetRenderTarget(d.renderer, fadeLayer);
-        drawStage(d, player, meter, stage, progressSlide, detailMarqueeTime, detailTags);
+        drawStage(d, player, meter, stage, progressSlide, detailTags);
         SDL_SetRenderTarget(d.renderer, target);
-        drawStage(d, player, meter, outgoingStage, progressSlide, detailMarqueeTime, detailTags);
+        drawStage(d, player, meter, outgoingStage, progressSlide, detailTags);
         const float fade = stageTime * stageTime * (3 - 2 * stageTime);
         d.texture(fadeLayer, fullPanel, fade);
         titleOpacity = std::lerp(outgoingStage == TopView::Details ? 0.f : 1.f, titleOpacity, fade);
     } else {
-        drawStage(d, player, meter, stage, progressSlide, detailMarqueeTime, detailTags);
+        drawStage(d, player, meter, stage, progressSlide, detailTags);
     }
     std::optional<float> syncPhase;
     const auto* current = player.track();
@@ -2789,8 +2787,6 @@ void DeckUi::cycleStage()
 {
     outgoingStage = stage;
     stage = static_cast<TopView>((static_cast<int>(stage) + 1) % static_cast<int>(TopView::Count));
-    if (stage == TopView::Details)
-        detailMarqueeTime = 0.f;
     stageTime = 0;
 }
 
@@ -3719,11 +3715,16 @@ void DeckUi::pointer(float x, float y, int phase)
         finishCatalogPointerScroll();
     listPointer = settingsPointer = sheetListPointer = false;
     if (tabSliding) {
+        const bool tappedActiveList = !tabSlideMoved && tab != Tab::Deck && slideTab == static_cast<int>(tab) &&
+                                      pressed && pressed->data == slideTab && inside(pressed->box, x, y);
         tabSliding = false;
         pressed.reset();
         if (!tabSlideCommitted) {
             if (y < 140.f) {
-                setTab(slideTab, true);
+                if (tappedActiveList)
+                    back();
+                else
+                    setTab(slideTab, true);
                 player.chime("deck", true);
             } else {
                 tabStart = tabWidths;
