@@ -24,7 +24,7 @@ constexpr Rect detailTitle{detailTextX, detailArtist.y - detailTitleHeight - det
 constexpr Rect detailNumber{detailTextX, detailTitle.y - detailBadgeHeight - detailLineGap, detailTextWidth, detailBadgeHeight};
 constexpr Rect detailYearGenre{detailArt.x, detailArtBottom + 16, detailArt.w, 36};
 constexpr Rect detailFormat{detailArt.x, detailYearGenre.y + detailYearGenre.h + 6, 1024.f - 2 * detailArt.x, 36};
-constexpr Size detailMetadataSize = Size::Body;
+constexpr Size stageTextSize = Size::Title;
 constexpr float vuRedPosition = .72f;
 constexpr float vuFrameEdge = 2.f;
 constexpr size_t spectrumCapacity = 16384;
@@ -330,27 +330,28 @@ void drawTrackDetails(Draw& d, const Track* track, const std::optional<TrackDeta
         number = "Disc " + std::to_string(disc);
     }
     if (!number.empty()) {
+        constexpr Size badgeSize = Size::Body;
         auto badge = detailNumber;
-        badge.w = std::min(badge.w, even(d.textWidth(number, detailMetadataSize, Face::Mono, true) + 24));
+        badge.w = std::min(badge.w, even(d.textWidth(number, badgeSize, Face::Mono, true) + 24));
         d.frame(badge, d.vfd() ? 2.f : 8.f, p.elevated, p.strong);
-        d.label(number, inset(badge, 8), detailMetadataSize, p.text, Face::Mono, Align::Center, true);
+        d.label(number, inset(badge, 8), badgeSize, p.text, Face::Mono, Align::Center, true);
     }
 
     d.label(track->title, detailTitle, Size::Display, p.text, Face::Display, Align::Left, true, true, 700);
-    d.label(track->artist, detailArtist, Size::Title, p.dim, Face::Display, Align::Left, false, true, 600);
-    d.label(track->album, detailAlbum, detailMetadataSize, p.muted, Face::Display, Align::Left, false, true, 500);
+    d.label(track->artist, detailArtist, stageTextSize, p.dim, Face::Display, Align::Left, false, true, 600);
+    d.label(track->album, detailAlbum, stageTextSize, p.muted, Face::Display, Align::Left, false, true, 500);
 
     auto genreLine = detailYearGenre;
     if (track->year > 0) {
         const auto year = std::to_string(track->year);
         auto yearBox = detailYearGenre;
-        yearBox.w = even(d.textWidth(year, detailMetadataSize, Face::Mono, true) + 4);
-        d.label(year, yearBox, detailMetadataSize, p.dim, Face::Mono, Align::Left, true);
+        yearBox.w = even(d.textWidth(year, stageTextSize, Face::Mono, true) + 4);
+        d.label(year, yearBox, stageTextSize, p.dim, Face::Mono, Align::Left, true);
         genreLine.x += yearBox.w + 12;
         genreLine.w -= yearBox.w + 12;
     }
     if (tags)
-        d.label(tags->genre, genreLine, detailMetadataSize, p.dim, Face::Display, Align::Left, false, true, 500);
+        d.label(tags->genre, genreLine, stageTextSize, p.dim, Face::Display, Align::Left, false, true, 500);
 
     std::string format(track->format);
     const auto appendFormat = [&](std::string_view part) {
@@ -371,7 +372,7 @@ void drawTrackDetails(Draw& d, const Track* track, const std::optional<TrackDeta
             bitrate = "~" + std::to_string(averageKbps) + " kbps";
     }
     appendFormat(bitrate);
-    d.label(format, detailFormat, detailMetadataSize, p.dim, Face::Display, Align::Left, false, true, 500);
+    d.label(format, detailFormat, stageTextSize, p.dim, Face::Display, Align::Left, false, true, 500);
 }
 }
 
@@ -506,7 +507,7 @@ void drawTopChrome(Draw& d, const Player& player, float titleOpacity, std::strin
     if (track && titleOpacity > 0) {
         auto title = stageTitle;
         title.y = stageTitleY(progressSlide);
-        d.label(track->title, title, Size::Title, alpha(p.text, titleOpacity), Face::Display,
+        d.label(track->title, title, stageTextSize, alpha(p.text, titleOpacity), Face::Display,
                 Align::Center, true, true, 700, titleMarqueeTime);
     }
 
