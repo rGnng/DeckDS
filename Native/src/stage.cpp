@@ -26,6 +26,7 @@ constexpr Rect detailYearGenre{detailArt.x, detailArtBottom + 16, detailArt.w, 3
 constexpr Rect detailFormat{detailArt.x, detailYearGenre.y + detailYearGenre.h + 6, 1024.f - 2 * detailArt.x, 36};
 constexpr Size detailMetadataSize = Size::Body;
 constexpr float vuRedPosition = .72f;
+constexpr float vuFrameEdge = 2.f;
 constexpr size_t spectrumCapacity = 16384;
 using SpectrumBands = decltype(Meter::band);
 using FftRoots = std::array<std::complex<float>, spectrumCapacity / 2 + 1>;
@@ -40,8 +41,8 @@ struct VuMark {
     std::string_view label;
 };
 constexpr std::array vuMarks{
-    VuMark{0, -20, "-20"}, VuMark{.22f, -10, "-10"}, VuMark{.36f, -7, "-7"},
-    VuMark{.55f, -3, "-3"}, VuMark{vuRedPosition, 0, "0"}, VuMark{1, 3, "+3"},
+    VuMark{0, -20, "20"}, VuMark{.22f, -10, "10"}, VuMark{.36f, -7, "7"},
+    VuMark{.55f, -3, "3"}, VuMark{vuRedPosition, 0, "0"}, VuMark{1, 3, "3"},
 };
 
 float vuPosition(float db)
@@ -68,11 +69,33 @@ void arc(Draw& d, float cx, float cy, float r, float begin, float end, Color tin
     }
 }
 
-void vu(Draw& d, float x, float level, float held, std::string_view channel)
+void vuPlate(Draw& d, Rect plate, Align channelSide, float outputLevel)
+{
+    const auto& p = d.p();
+    d.rect({plate.x + vuFrameEdge, plate.y, plate.w - 2 * vuFrameEdge, vuFrameEdge}, p.strong);
+    d.label(channelSide == Align::Left ? "L" : "R",
+            {plate.x + 28, plate.y, plate.w - 56, plate.h},
+            Size::Caption, p.dim, Face::Mono, channelSide, true);
+
+    const float x = plate.x + plate.w / 2;
+    const float y = plate.y + plate.h / 2;
+    d.ring(x, y, 16, 2, p.strong);
+
+    const float angle = std::lerp(2 * pi / 3, pi / 3, std::clamp(outputLevel, 0.f, 1.f));
+    const float dx = std::cos(angle) * 10;
+    const float dy = std::sin(angle) * 10;
+    d.line(x - dx, y - dy, x + dx, y + dy, mix(p.elevated, p.muted, .75f), 3);
+}
+
+void vu(Draw& d, float x, float level, float held, Align channelSide, float outputLevel)
 {
     const auto& p = d.p();
     const bool ceramic = d.theme == Theme::Ceramic;
-    const Rect r{x, 88, 478, 540};
+    constexpr float side = 478;
+    const Rect r{x, 88, side, side};
+    const Rect plate{r.x, r.y + r.h, r.w, 58};
+    d.frame({r.x, r.y, r.w, r.h + plate.h}, d.vfd() ? 2 : 16, p.elevated, p.strong, vuFrameEdge);
+    vuPlate(d, plate, channelSide, outputLevel);
     const float cx = x + r.w / 2;
     const float cy = r.y + r.h - 34;
     constexpr float start = -.70f * pi, end = -.30f * pi;
@@ -89,14 +112,15 @@ void vu(Draw& d, float x, float level, float held, std::string_view channel)
                     mark.position >= vuRedPosition ? p.danger : normal, Face::Mono, Align::Center, true);
         }
     };
-    const auto legend = [&](float offset, float center, std::string_view text, Size size, Color c, Face type, int weight) {
-        d.label(text, {offset - 76, r.y + center - 24, 152, 48}, size, c, type, Align::Center,
+    const auto legend = [&](float center, std::string_view text, Size size, Color c, Face type, int weight) {
+        d.label(text, {cx - 76, center - 24, 152, 48}, size, c, type, Align::Center,
                 false, false, weight);
     };
 
     if (d.vfd()) {
         constexpr float radius = 324;
-        d.frame(r, 2, p.vuBase, p.strong);
+        d.rect({r.x + vuFrameEdge, r.y + vuFrameEdge,
+                r.w - 2 * vuFrameEdge, r.h - vuFrameEdge}, p.vuBase);
         d.clip(inset(r, 2));
         for (int gx = 8; gx < r.w - 8; gx += 8)
             for (int gy = 8; gy < r.h - 8; gy += 8)
@@ -114,12 +138,11 @@ void vu(Draw& d, float x, float level, float held, std::string_view channel)
                 tint, 24);
         }
         markLabels(radius, p.text);
-        d.label(channel, {x + 24, r.y + 12, 140, 48}, Size::Sub, p.dim, Face::Mono);
         const Rect peakBox{x + r.w - 88, r.y + 22, 64, 28};
         d.rect(peakBox, overload ? p.danger : alpha(p.danger, .18f));
         d.label("PEAK", peakBox, Size::Caption, overload ? p.vuBase : alpha(p.danger, .45f), Face::Mono, Align::Center);
-        legend(cx, 360, "VU", Size::Title, p.text, Face::Display, 400);
-        legend(cx, 394, "dB", Size::Caption, p.dim, Face::Mono, 400);
+        legend(cy - 146, "VU", Size::Title, p.text, Face::Display, 400);
+        legend(cy - 112, "dB", Size::Caption, p.dim, Face::Mono, 400);
         d.unclip();
         return;
     }
@@ -128,12 +151,11 @@ void vu(Draw& d, float x, float level, float held, std::string_view channel)
     d.vuDial(r);
     d.clip(inset(r, 2));
     markLabels(radius, ink);
-    d.label(channel, {x + 28, r.y + 12, 140, 48}, Size::Caption, soft, Face::Mono, Align::Left, true);
     if (overload)
         d.glow(x + r.w - 34, r.y + 36, 26, alpha(p.danger, .7f), alpha(p.danger, .25f));
     d.circle(x + r.w - 34, r.y + 36, 10, overload ? p.danger : ceramic ? color(0xcdc4b2) : color(0x2a2220));
-    legend(cx, 344, "VU", Size::Title, ceramic ? ink : color(0xffe0b4, 230), Face::Display, 700);
-    legend(cx, 380, "dB", Size::Caption, soft, Face::Mono, 600);
+    legend(cy - 162, "VU", Size::Title, ceramic ? ink : color(0xffe0b4, 230), Face::Display, 700);
+    legend(cy - 126, "dB", Size::Caption, soft, Face::Mono, 600);
 
     const float angle = std::lerp(start, end, level);
     const float xx = cx + std::cos(angle) * (radius + 8);
@@ -403,7 +425,7 @@ void Meter::update(const Player& player, double dt, bool analyzeSpectrum)
 }
 
 void drawStage(Draw& d, const Player& player, const Meter& meter, TopView view,
-               float progressSlide, const std::optional<TrackDetailTags>& tags)
+               float progressSlide, float outputLevel, const std::optional<TrackDetailTags>& tags)
 {
     const auto& p = d.p();
     d.clear(p.bg);
@@ -415,8 +437,8 @@ void drawStage(Draw& d, const Player& player, const Meter& meter, TopView view,
         break;
     }
     case TopView::Vu:
-        vu(d, 24, meter.needle[0], meter.peak[0], "LEFT");
-        vu(d, 522, meter.needle[1], meter.peak[1], "RIGHT");
+        vu(d, 24, meter.needle[0], meter.peak[0], Align::Left, outputLevel);
+        vu(d, 522, meter.needle[1], meter.peak[1], Align::Right, outputLevel);
         break;
     case TopView::Spectrum:
         spectrum(d, meter);

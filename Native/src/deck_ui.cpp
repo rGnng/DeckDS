@@ -546,18 +546,20 @@ void DeckUi::upper(Draw& d, SDL_Texture* fadeLayer)
         return;
     }
     const float progressSlide = std::min(1.f, deckProgressTransition);
+    const auto volume = volumeState();
+    const float outputLevel = volume.silent() ? 0.f : volume.percent / 100.f;
     float titleOpacity = stage == TopView::Details ? 0.f : 1.f;
     if (stageTime < 1 && fadeLayer && stage != outgoingStage) {
         auto* target = SDL_GetRenderTarget(d.renderer);
         SDL_SetRenderTarget(d.renderer, fadeLayer);
-        drawStage(d, player, meter, stage, progressSlide, detailTags);
+        drawStage(d, player, meter, stage, progressSlide, outputLevel, detailTags);
         SDL_SetRenderTarget(d.renderer, target);
-        drawStage(d, player, meter, outgoingStage, progressSlide, detailTags);
+        drawStage(d, player, meter, outgoingStage, progressSlide, outputLevel, detailTags);
         const float fade = stageTime * stageTime * (3 - 2 * stageTime);
         d.texture(fadeLayer, fullPanel, fade);
         titleOpacity = std::lerp(outgoingStage == TopView::Details ? 0.f : 1.f, titleOpacity, fade);
     } else {
-        drawStage(d, player, meter, stage, progressSlide, detailTags);
+        drawStage(d, player, meter, stage, progressSlide, outputLevel, detailTags);
     }
     std::optional<float> syncPhase;
     const auto* current = player.track();

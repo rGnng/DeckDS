@@ -12,7 +12,7 @@ struct Meter {
 
 enum class TopView { Cover, Vu, Spectrum, Details, Count };
 void drawStage(Draw& draw, const Player& player, const Meter& meter, TopView view,
-               float progressSlide, const std::optional<TrackDetailTags>& tags);
+               float progressSlide, float outputLevel, const std::optional<TrackDetailTags>& tags);
 enum class TopConnection { Offline, WiFi, CarPlay };
 void drawTopChrome(Draw& draw, const Player& player, float titleOpacity, std::string_view clockText,
                    int batteryPercent, bool batteryCharging, TopConnection connection, bool bluetoothConnected,

@@ -1,16 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="478" height="540" viewBox="0 0 478 540">
+<svg xmlns="http://www.w3.org/2000/svg" width="478" height="478" viewBox="0 0 478 478">
   <defs>
-    <radialGradient id="face" gradientUnits="userSpaceOnUse" cx="239" cy="486" r="460">
+    <radialGradient id="face" gradientUnits="userSpaceOnUse" cx="239" cy="424" r="460">
       <stop offset="0" stop-color="#3b2c1c"/>
       <stop offset=".38" stop-color="#251d15"/>
       <stop offset=".76" stop-color="#171411"/>
       <stop offset="1" stop-color="#100e0c"/>
     </radialGradient>
   </defs>
-  <rect x="1" y="1" width="476" height="538" rx="15" fill="url(#face)" stroke="#414859" stroke-width="2"/>
+  <path d="M2 478V16A14 14 0 0 1 16 2H462A14 14 0 0 1 476 16V478Z" fill="url(#face)"/>
 
-  <!-- Pivot (239, 506), radius 336. The red arc starts at the 0 VU mark. -->
-  <g fill="none">
+  <!-- Pivot (239, 444) after translation, radius 336. The red arc starts at 0 VU. -->
+  <g fill="none" transform="translate(0 -62)">
     <path d="M41.504 234.170 A336 336 0 0 1 330.712 182.759" stroke="#d3bd9b" stroke-width="3"/>
     <path d="M330.712 182.759 A336 336 0 0 1 436.496 234.170" stroke="#ff4757" stroke-width="4.5"/>
 
