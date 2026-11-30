@@ -28,7 +28,9 @@ public:
 
     MediaPlayback();
     ~MediaPlayback();
-    void play(std::string_view file, double seconds, float gain, const OutputVolume::Sink* output = nullptr);
+    void play(std::string_view file, std::string_view sourceKey, double seconds, float gain,
+              const OutputVolume::Sink* output = nullptr);
+    void preload(std::string_view file, std::string_view sourceKey);
     void stop();
     void setGain(float gain);
     Snapshot snapshot() const;

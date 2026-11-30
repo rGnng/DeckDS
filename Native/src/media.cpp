@@ -15,6 +15,7 @@
 #include <cmath>
 #include <ctime>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <sqlite3.h>
 #include <thread>
@@ -49,13 +50,17 @@ void closePacket(AVPacket* p) { av_packet_free(&p); }
 void closeResampler(SwrContext* p) { swr_free(&p); }
 using Format = std::unique_ptr<AVFormatContext, decltype(&closeFormat)>;
 
-Format openFile(const std::string& path, const std::stop_token* stop = nullptr)
+Format openFile(const std::string& path, const std::stop_token* stop = nullptr, AVIOContext* input = nullptr)
 {
     static std::once_flag logSetup;
     std::call_once(logSetup, [] { av_log_set_level(AV_LOG_FATAL); });
     auto* context = avformat_alloc_context();
     if (!context)
         return Format(nullptr, closeFormat);
+    if (input) {
+        context->pb = input;
+        context->flags |= AVFMT_FLAG_CUSTOM_IO;
+    }
     if (stop) {
         context->interrupt_callback = {
             [](void* token) { return static_cast<int>(static_cast<const std::stop_token*>(token)->stop_requested()); },
@@ -1195,8 +1200,68 @@ void deleteMusicFolder(const std::filesystem::path& database, std::string_view l
     index.exec("COMMIT;");
 }
 
+namespace {
+struct MemoryAudioInput {
+    std::span<const uint8_t> bytes;
+    int64_t position = 0;
+
+    static int read(void* opaque, uint8_t* destination, int requested)
+    {
+        auto& input = *static_cast<MemoryAudioInput*>(opaque);
+        const auto size = static_cast<int64_t>(input.bytes.size());
+        if (input.position >= size)
+            return AVERROR_EOF;
+        const auto count = static_cast<int>(std::min<int64_t>(requested, size - input.position));
+        std::copy_n(input.bytes.data() + input.position, count, destination);
+        input.position += count;
+        return count;
+    }
+
+    static int64_t seek(void* opaque, int64_t offset, int whence)
+    {
+        auto& input = *static_cast<MemoryAudioInput*>(opaque);
+        if (whence & AVSEEK_SIZE)
+            return static_cast<int64_t>(input.bytes.size());
+
+        int64_t base;
+        switch (whence & ~AVSEEK_FORCE) {
+        case SEEK_SET: base = 0; break;
+        case SEEK_CUR: base = input.position; break;
+        case SEEK_END: base = static_cast<int64_t>(input.bytes.size()); break;
+        default: return AVERROR(EINVAL);
+        }
+        if (offset < -base || offset > std::numeric_limits<int64_t>::max() - base)
+            return AVERROR(EINVAL);
+        input.position = base + offset;
+        return input.position;
+    }
+
+    AVIOContext* open()
+    {
+        if (bytes.empty())
+            return nullptr;
+        constexpr int bufferSize = 32 * 1024;
+        auto* buffer = static_cast<uint8_t*>(av_malloc(bufferSize));
+        if (!buffer)
+            return nullptr;
+        auto* context = avio_alloc_context(buffer, bufferSize, 0, this, read, nullptr, seek);
+        if (!context)
+            av_free(buffer);
+        return context;
+    }
+};
+
+void closeMemoryAudio(AVIOContext* context)
+{
+    av_freep(&context->buffer);
+    avio_context_free(&context);
+}
+}
+
 struct MediaDecoder::Impl {
     std::stop_token cancellation;
+    MemoryAudioInput memoryInput;
+    std::unique_ptr<AVIOContext, decltype(&closeMemoryAudio)> memoryIo{nullptr, closeMemoryAudio};
     Format file{nullptr, closeFormat};
     std::unique_ptr<AVCodecContext, decltype(&closeCodec)> codec{nullptr, closeCodec};
     std::unique_ptr<AVFrame, decltype(&closeFrame)> frame{av_frame_alloc(), closeFrame};
@@ -1209,10 +1274,19 @@ struct MediaDecoder::Impl {
     double discardUntil, decodedEnd = 0;
     bool ready = false, draining = false, finished = false;
 
-    Impl(std::string_view path, double start, int rate, std::stop_token stop)
-        : cancellation(stop), outputRate(rate), discardUntil(start)
+    Impl(std::string_view path, double start, int rate, std::stop_token stop, std::span<const uint8_t> encoded)
+        : cancellation(stop), memoryInput{encoded}, outputRate(rate), discardUntil(start)
     {
-        file = openFile(std::string(path), cancellation.stop_possible() ? &cancellation : nullptr);
+        if (cancellation.stop_requested())
+            return;
+        memoryIo.reset(memoryInput.open());
+        const std::string filename(path);
+        const auto* interrupt = cancellation.stop_possible() ? &cancellation : nullptr;
+        file = openFile(filename, interrupt, memoryIo.get());
+        if (!file && memoryIo && !cancellation.stop_requested()) {
+            memoryIo.reset();
+            file = openFile(filename, interrupt);
+        }
         if (!file || !frame || !packet)
             return;
         const AVCodec* decoder = nullptr;
@@ -1327,8 +1401,9 @@ std::vector<uint8_t> readEmbeddedArtwork(std::string_view path, size_t maxBytes,
     return {};
 }
 
-MediaDecoder::MediaDecoder(std::string_view path, double start, int outputRate, std::stop_token stop)
-    : impl(std::make_unique<Impl>(path, start, outputRate, stop)) {}
+MediaDecoder::MediaDecoder(std::string_view path, double start, int outputRate, std::stop_token stop,
+                           std::span<const uint8_t> encoded)
+    : impl(std::make_unique<Impl>(path, start, outputRate, stop, encoded)) {}
 MediaDecoder::~MediaDecoder() = default;
 bool MediaDecoder::valid() const { return impl->ready; }
 int MediaDecoder::sampleRate() const { return impl->outputRate; }
@@ -1375,7 +1450,7 @@ void relocateMusicLibrary(const std::filesystem::path&, const MusicRelocation&, 
 void rekeyMusicIndex(const std::filesystem::path&, const std::filesystem::path&, MediaScanProgress&, std::stop_token) {}
 std::vector<uint8_t> readEmbeddedArtwork(std::string_view, size_t, std::stop_token) { return {}; }
 struct MediaDecoder::Impl {};
-MediaDecoder::MediaDecoder(std::string_view, double, int, std::stop_token) {}
+MediaDecoder::MediaDecoder(std::string_view, double, int, std::stop_token, std::span<const uint8_t>) {}
 MediaDecoder::~MediaDecoder() = default;
 bool MediaDecoder::valid() const { return false; }
 int MediaDecoder::sampleRate() const { return 0; }

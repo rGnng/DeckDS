@@ -10,12 +10,181 @@
 #include <bit>
 #include <chrono>
 #include <condition_variable>
+#include <fstream>
+#include <future>
 #include <mutex>
+#include <new>
 #include <thread>
+#include <utility>
 
 namespace {
 constexpr int frameBytes = 2 * sizeof(float);
 constexpr auto refillDelay = std::chrono::milliseconds(5);
+constexpr size_t maxBufferedTrackBytes = 128 * 1024 * 1024;
+
+struct BufferedAudio {
+    std::vector<uint8_t> data;
+    size_t requiredBytes = 0;
+};
+
+BufferedAudio bufferAudioFile(const std::string& path, size_t limit, std::stop_token cancel)
+{
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error))
+        return {};
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto size = file.tellg();
+    if (size <= 0 || size > static_cast<std::streamoff>(maxBufferedTrackBytes) || cancel.stop_requested())
+        return {};
+    if (size > static_cast<std::streamoff>(limit))
+        return {{}, static_cast<size_t>(size)};
+    file.seekg(0);
+
+    std::vector<uint8_t> bytes;
+    try {
+        bytes.resize(static_cast<size_t>(size));
+    } catch (const std::bad_alloc&) {
+        return {};
+    }
+
+    constexpr size_t chunkSize = 256 * 1024;
+    for (size_t offset = 0; offset < bytes.size();) {
+        if (cancel.stop_requested())
+            return {};
+        const size_t count = std::min(chunkSize, bytes.size() - offset);
+        if (!file.read(reinterpret_cast<char*>(bytes.data() + offset), static_cast<std::streamsize>(count)))
+            return {};
+        offset += count;
+    }
+    if (cancel.stop_requested() || file.peek() != std::char_traits<char>::eof() || file.bad())
+        return {};
+    return {std::move(bytes)};
+}
+
+struct AudioSource {
+    std::string path, key;
+
+    bool matches(std::string_view file, std::string_view sourceKey) const
+    {
+        return path == file && key == sourceKey;
+    }
+};
+
+// Playback owns the cache slots. A single background job can fill the next slot.
+class EncodedTrackCache {
+public:
+    ~EncodedTrackCache() { preloadCancel.request_stop(); }
+
+    std::span<const uint8_t> open(std::string_view file, std::string_view key, std::stop_token cancel)
+    {
+        if (current.contains(file, key))
+            return current.data;
+
+        attempted.reset();
+        if (previous.contains(file, key)) {
+            std::swap(previous, current);
+            return current.data;
+        }
+        if (loading) {
+            const bool selected = loading->matches(file, key) && !preloadCancel.stop_requested();
+            if (!selected)
+                preloadCancel.request_stop();
+            const std::stop_callback interrupt(cancel, [this] { preloadCancel.request_stop(); });
+            finishPreload(selected);
+        }
+        if (cancel.stop_requested())
+            return {};
+        if (next.contains(file, key)) {
+            previous = std::move(current);
+            current = std::exchange(next, {});
+            return current.data;
+        }
+
+        next = {};
+        if (!current.data.empty())
+            previous = std::move(current);
+        current = {AudioSource{std::string(file), std::string(key)}, {}};
+
+        auto buffered = bufferAudioFile(current.source.path, maxBufferedTrackBytes - previous.data.size(), cancel);
+        if (buffered.requiredBytes && !cancel.stop_requested()) {
+            previous = {};
+            buffered = bufferAudioFile(current.source.path, maxBufferedTrackBytes, cancel);
+        }
+        current.data = std::move(buffered.data);
+        return current.data;
+    }
+
+    void preload(const std::shared_ptr<const AudioSource>& wanted)
+    {
+        if (loading) {
+            if (wanted != loading)
+                preloadCancel.request_stop();
+            if (task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return;
+            const size_t required = finishPreload(wanted == loading && !preloadCancel.stop_requested());
+            const size_t available = maxBufferedTrackBytes - current.data.size();
+            if (required && required <= available) {
+                previous = {};
+                startPreload(wanted, available);
+                return;
+            }
+        }
+        if (wanted && next.contains(wanted->path, wanted->key))
+            return;
+        next = {};
+        if (attempted == wanted)
+            return;
+        attempted = wanted;
+        if (!wanted || current.data.empty() || current.contains(wanted->path, wanted->key) ||
+            previous.contains(wanted->path, wanted->key))
+            return;
+        const size_t available = maxBufferedTrackBytes - current.data.size();
+        if (available > 0)
+            startPreload(wanted, available - previous.data.size());
+    }
+
+private:
+    struct Entry {
+        AudioSource source;
+        std::vector<uint8_t> data;
+
+        bool contains(std::string_view file, std::string_view key) const
+        {
+            return !data.empty() && source.matches(file, key);
+        }
+    };
+
+    void startPreload(const std::shared_ptr<const AudioSource>& source, size_t limit)
+    {
+        try {
+            preloadCancel = std::stop_source{};
+            task = std::async(std::launch::async, [source, limit, stop = preloadCancel.get_token()] {
+                return bufferAudioFile(source->path, limit, stop);
+            });
+            loading = source;
+        } catch (const std::exception&) {
+            // Playback can still open the next file when it is selected.
+        }
+    }
+
+    size_t finishPreload(bool keep)
+    {
+        const auto source = std::exchange(loading, {});
+        try {
+            auto buffered = task.get();
+            if (keep && !buffered.data.empty())
+                next = {*source, std::move(buffered.data)};
+            return keep ? buffered.requiredBytes : 0;
+        } catch (const std::exception&) {
+            return 0;
+        }
+    }
+
+    Entry previous, current, next;
+    std::shared_ptr<const AudioSource> attempted, loading;
+    std::stop_source preloadCancel;
+    std::future<BufferedAudio> task;
+};
 
 #ifdef DECKDS_PULSE_VOLUME
 class PulseMusic {
@@ -269,7 +438,7 @@ private:
 
 struct MediaPlayback::Impl {
     struct Request {
-        std::string file;
+        std::string file, sourceKey;
         double seconds;
         std::stop_token cancel;
         std::optional<OutputVolume::Sink> output;
@@ -285,6 +454,8 @@ struct MediaPlayback::Impl {
     uint64_t playedFrames = 0, writtenFrames = 0;
     float gain = 1.f;
     SDL_AudioStream* active = nullptr;
+    std::shared_ptr<const AudioSource> upcoming;
+    EncodedTrackCache encodedTracks;
     std::jthread worker{[this](std::stop_token stop) { run(stop); }};
 
     ~Impl()
@@ -293,7 +464,8 @@ struct MediaPlayback::Impl {
         worker.request_stop();
     }
 
-    void play(std::string_view file, double seconds, float level, const OutputVolume::Sink* output)
+    void play(std::string_view file, std::string_view sourceKey, double seconds, float level,
+              const OutputVolume::Sink* output)
     {
         const std::lock_guard lock(mutex);
         cancellation.request_stop();
@@ -302,7 +474,7 @@ struct MediaPlayback::Impl {
         cancellation = std::stop_source{};
         gain = level;
         state = {Status::Loading, seconds, {}};
-        pending = Request{std::string(file), seconds, cancellation.get_token(),
+        pending = Request{std::string(file), std::string(sourceKey), seconds, cancellation.get_token(),
                           output ? std::optional(*output) : std::nullopt};
         changed.notify_one();
     }
@@ -315,6 +487,15 @@ struct MediaPlayback::Impl {
         if (active)
             SDL_PauseAudioStreamDevice(active);
         state = {};
+    }
+
+    void preload(std::string_view file, std::string_view key)
+    {
+        const std::lock_guard lock(mutex);
+        if (file.empty())
+            upcoming.reset();
+        else if (!upcoming || !upcoming->matches(file, key))
+            upcoming = std::make_shared<AudioSource>(AudioSource{std::string(file), std::string(key)});
     }
 
     void setGain(float level)
@@ -343,13 +524,15 @@ struct MediaPlayback::Impl {
         }
     }
 
-    void publish(const Request& request, const Snapshot& next, uint64_t consumed = 0)
+    std::shared_ptr<const AudioSource> publish(const Request& request, const Snapshot& next, uint64_t consumed = 0)
     {
         const std::lock_guard lock(mutex);
         if (!request.cancel.stop_requested()) {
             state = next;
             playedFrames = consumed;
+            return upcoming;
         }
+        return {};
     }
 
     SpectrumInput readSpectrum(std::span<Sample> buffer) const
@@ -376,7 +559,10 @@ struct MediaPlayback::Impl {
     {
         if (request.cancel.stop_requested())
             return;
-        MediaDecoder decoder(request.file, request.seconds, 0, request.cancel);
+        const auto encoded = encodedTracks.open(request.file, request.sourceKey, request.cancel);
+        if (request.cancel.stop_requested())
+            return;
+        MediaDecoder decoder(request.file, request.seconds, 0, request.cancel, encoded);
         if (!decoder.valid()) {
             publish(request, {Status::Failed, request.seconds, {}});
             return;
@@ -472,7 +658,9 @@ struct MediaPlayback::Impl {
                     break;
                 }
             }
-            publish(request, next, consumed);
+            const auto preload = publish(request, next, consumed);
+            if (started && !request.cancel.stop_requested())
+                encodedTracks.preload(preload);
             std::this_thread::sleep_for(refillDelay);
         }
         const std::lock_guard lock(mutex);
@@ -484,9 +672,14 @@ struct MediaPlayback::Impl {
 
 MediaPlayback::MediaPlayback() : impl(std::make_unique<Impl>()) {}
 MediaPlayback::~MediaPlayback() = default;
-void MediaPlayback::play(std::string_view file, double seconds, float gain, const OutputVolume::Sink* output)
+void MediaPlayback::play(std::string_view file, std::string_view sourceKey, double seconds, float gain,
+                         const OutputVolume::Sink* output)
 {
-    impl->play(file, seconds, gain, output);
+    impl->play(file, sourceKey, seconds, gain, output);
+}
+void MediaPlayback::preload(std::string_view file, std::string_view sourceKey)
+{
+    impl->preload(file, sourceKey);
 }
 void MediaPlayback::stop() { impl->stop(); }
 void MediaPlayback::setGain(float gain) { impl->setGain(gain); }

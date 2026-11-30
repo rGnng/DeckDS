@@ -128,7 +128,9 @@ private:
 
 class MediaDecoder {
 public:
-    MediaDecoder(std::string_view path, double start, int outputRate, std::stop_token stop = {});
+    // The caller keeps the encoded bytes alive until the decoder is destroyed.
+    MediaDecoder(std::string_view path, double start, int outputRate, std::stop_token stop = {},
+                 std::span<const uint8_t> encoded = {});
     ~MediaDecoder();
     bool valid() const;
     int sampleRate() const;

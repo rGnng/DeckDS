@@ -192,6 +192,15 @@ std::optional<int> Player::update()
                 removedIndex = next();
         }
     }
+    if (playing && mediaPlayback) {
+        const int index = queue.empty() ? -1 : queue.front();
+        if (canPlayTrack(index) && !tracks[index].missing) {
+            const auto& next = tracks[index];
+            mediaPlayback->preload(next.path, next.visualKey);
+        } else {
+            mediaPlayback->preload({}, {});
+        }
+    }
     feedAudio();
     return removedIndex;
 }
@@ -417,10 +426,11 @@ void Player::toggleShuffle()
 void Player::resetAudio(bool flushStream)
 {
     currentMedia = {};
-    if (playing && track() && (!useSystemRoute || systemOutput)) {
+    if (const auto* selected = track(); playing && selected && (!useSystemRoute || systemOutput)) {
         if (!mediaPlayback)
             mediaPlayback = std::make_unique<MediaPlayback>();
-        mediaPlayback->play(track()->path, seconds, musicGain(), systemOutput ? &*systemOutput : nullptr);
+        mediaPlayback->play(selected->path, selected->visualKey, seconds, musicGain(),
+                            systemOutput ? &*systemOutput : nullptr);
     } else if (mediaPlayback) {
         mediaPlayback->stop();
     }
