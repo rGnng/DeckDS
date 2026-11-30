@@ -162,7 +162,7 @@ private:
             std::stop_callback cancelLoading(stop, [&] { loading.request_stop(); });
             Value value{};
             try {
-                value = load(visualDirectory(folder), request, loading.get_token());
+                value = load(folder ? visualDirectory(folder) : std::filesystem::path{}, request, loading.get_token());
             } catch (const std::exception&) {
                 // Leave the placeholder available if the source or cache cannot be read.
             }
@@ -495,6 +495,15 @@ std::optional<std::shared_ptr<SDL_Surface>> CoverLoader::get(const Key& key, std
 std::optional<MediaWaveform> cachedWaveform(std::string_view key, std::string_view path)
 {
     return waveformCache().get(key, path);
+}
+
+std::optional<TrackDetailTags> cachedTrackDetailTags(std::string_view key, std::string_view path)
+{
+    static VisualCache<TrackDetailTags> details(nullptr,
+        [](const std::filesystem::path&, const VisualRequest& request, std::stop_token stop) {
+            return readTrackDetailTags(request.audioPath, stop);
+        });
+    return details.get(key, path);
 }
 
 void prefetchWaveforms(WaveformSource next, WaveformSource previous)

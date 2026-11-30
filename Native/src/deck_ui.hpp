@@ -107,6 +107,7 @@ private:
         CarPlayToggle
     };
     enum class Sheet { None, Settings, Track, Info, Order, Output, Playlist, MissingFiles, Car };
+    enum class TabContent { Ready, ShowTabs, PrepareList };
     enum class Input { None, Search, Playlist };
     enum class QueuePart { None, Played, Current, UpNext, EmptyUpNext };
     enum class SortField { Added, Name, Year, Artist, Album, AlbumCount, SongCount };
@@ -131,6 +132,18 @@ private:
         bool albumTrack = false;
         QueuePart queuePart = QueuePart::None;
         int queueIndex = -1;
+    };
+    struct CatalogRows {
+        std::vector<Row> rows;
+        std::vector<LayoutHeader> headers;
+        float contentHeight = 0, upNextOffset = 0;
+        int artistAlbumCount = 0;
+    };
+    struct RootCatalog {
+        CatalogRows list;
+        std::optional<unsigned> libraryRevision;
+        SortField sort = SortField::Added;
+        bool ascending = false, grid = false;
     };
     struct RowKey {
         explicit RowKey(const Row& row);
@@ -158,19 +171,24 @@ private:
     };
 
     static constexpr int brightnessLevels[] = {15, 30, 45, 60, 75, 90, 100};
-    static constexpr Rect deckWave{38, 166, 948, 148};
+    static constexpr Rect deckPlaybackCard{16, 92, 992, 240};
+    static constexpr float deckWaveTop = 166.f;
+    static constexpr Rect deckWave{deckPlaybackCard.x, deckWaveTop, deckPlaybackCard.w,
+                                   deckPlaybackCard.y + deckPlaybackCard.h - deckWaveTop};
     static constexpr Rect volumeTrack{112, 572, 800, 24};
 
     Tab tab = Tab::Deck;
-    int stage = 0, outgoingStage = 0;
+    TabContent tabContent = TabContent::Ready;
+    TopView stage = TopView::Cover, outgoingStage = TopView::Cover;
     float stageTime = 1, tabTime = 1;
     float queueLabelTime = 0.f;
     // The first phase moves the upper strip. The second phase reveals the lower waveform.
     float deckProgressTransition = 2.f;
     std::string waveformTrackKey;
+    std::optional<TrackDetailTags> detailTags;
+    float titleMarqueeTime = 0.f, detailMarqueeTime = 0.f;
     std::optional<MediaWaveform> deckWaveform;
     float waveformLoadProgress = 1.f;
-    float stageCentering = 1.f;
     std::array<float, 6> tabWidths{260, 108, 108, 108, 108, 108};
     std::array<float, 6> tabStart = tabWidths;
     std::array<Rect, 6> tabRects{};
@@ -246,19 +264,19 @@ private:
     float settingsScroll = 0, settingsScrollFrom = 0, settingsScrollTarget = 0, settingsScrollTime = 1, settingsLimit = 0;
     float railPopup = 0;
     float sheetListScroll = 0, sheetListLimit = 180;
-    mutable std::vector<Row> cachedRows;
-    mutable std::vector<LayoutHeader> cachedHeaders;
-    mutable float cachedContentHeight = 0;
-    mutable float cachedUpNextOffset = 0;
-    mutable int cachedArtistAlbumCount = 0;
+    mutable CatalogRows catalogRows;
+    mutable std::array<RootCatalog, 3> rootCatalogs;
     mutable unsigned cachedPlayerRevision = 0;
     mutable bool rowsValid = false;
     std::optional<Rect> hitClip;
 
     std::vector<SortSpec> sortSpecsFor(Tab which) const;
     SortSpec activeSortSpec() const;
+    RootCatalog* rootCatalog() const;
+    bool rootCatalogCurrent(const RootCatalog& root) const;
+    const CatalogRows& list() const;
     const std::vector<Row>& rows() const;
-    void rebuildCatalogCache() const;
+    void rebuildCatalogCache(CatalogRows& cache) const;
     std::vector<Option> options() const;
     int gridColumns() const;
     bool isUiHeld(Action action, int data) const;
@@ -295,8 +313,8 @@ private:
     void finishCatalogPointerScroll();
     float expectedCatalogHeight() const;
     float catalogScrollLimit(float viewHeight, float keyboardPad = 0) const;
-    CatalogPosition catalogPosition() const;
-    void rememberRootPosition();
+    CatalogPosition catalogPosition(bool useDisplayedRows = false) const;
+    void rememberRootPosition(bool useDisplayedRows = false);
     void restoreCatalogPosition(const CatalogPosition& position, bool revealItem = false);
     CatalogPosition defaultCatalogPosition() const;
     void keepSelectedVisible();
@@ -312,7 +330,8 @@ private:
     void setMuted(bool mute);
     void openInput(Input field);
     void closeInput(bool confirm);
-    void setTab(int index);
+    void setTab(int index, bool deferList = false);
+    void restoreTabList();
     void settleTab();
     void selectRow(int index);
     void focusQueueCurrent();

@@ -34,7 +34,7 @@ Build with `libpulse` to sync the DeckDS and Web Config volume controls with the
 
 On Linux, DeckDS exposes playback controls and track metadata over MPRIS. The nibOS [launcher](Native/tools/nibos/launch.sh) starts the OS's `mpris-proxy` service so Bluetooth receivers can control playback and read title, artist, and album. The [cover art test launcher](Native/tools/nibos/cover-art-test.sh) accepts a bundle with patched BlueZ and OBEX binaries for AVRCP Cover Art. Its override lasts until reboot and can be removed sooner with `cover-art-test.sh stop`.
 
-The library starts empty. Choose a music folder in the native preview. **Space** controls playback. **C** (the RG DS Plus X button) cycles Cover, VU and Spectrum. **Q/E** change tabs, **Up** at the top of a library view reveals its toolbar, and **/** opens search and the touch keypad. On the Deck tab, hold the D-pad **Up** or **Down** to adjust volume repeatedly.
+The library starts empty. Choose a music folder in the native preview. **Space** controls playback. **C** (the RG DS Plus X button) cycles Cover, VU, Spectrum, and Track Details. **Q/E** change tabs, **Up** at the top of a library view reveals its toolbar, and **/** opens search and the touch keypad. On the Deck tab, hold the D-pad **Up** or **Down** to adjust volume repeatedly.
 
 In a top-level list or grid, tap **B** to reset the viewport and cursor to the start. In Queue, it resets to the first Up Next song. Hold **B** for half a second and release to return to Deck.
 

@@ -701,7 +701,7 @@ SDL_Texture* Draw::localCover(const Track& track, int side)
     return cover.image.get();
 }
 
-void Draw::art(const Track* track, Rect r, float corner)
+void Draw::art(const Track* track, Rect r, float corner, bool framed)
 {
     if (SDL_RenderClipEnabled(renderer)) {
         SDL_Rect clip;
@@ -712,15 +712,14 @@ void Draw::art(const Track* track, Rect r, float corner)
                 return;
         }
     }
-    const bool hero = r.w == 544;
-    const int coverSide = static_cast<int>(r.w) - (hero ? 4 : 0);
+    const int coverSide = static_cast<int>(r.w) - (framed ? 4 : 0);
     SDL_Texture* cover = track ? localCover(*track, coverSide) : nullptr;
     if (!cover) {
         if (corner <= 0) {
             artwork(r);
             return;
         }
-        const int side = hero ? 544 : 256;
+        const int side = framed ? static_cast<int>(r.w) : 256;
         const auto key = std::tuple(theme, accentIndex, side);
         auto found = artCache.find(key);
         if (found == artCache.end()) {
@@ -737,7 +736,7 @@ void Draw::art(const Track* track, Rect r, float corner)
         }
         cover = found->second;
     }
-    if (hero) {
+    if (framed) {
         const float borderCorner = vfd() ? 2.f : corner;
         strokeRound(r, borderCorner, p().strong, 2);
         r = inset(r, 2);

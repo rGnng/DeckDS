@@ -95,9 +95,15 @@ void rekeyMusicIndex(const std::filesystem::path& database, const std::filesyste
 
 using MediaWaveform = std::array<float, 160>;
 struct WaveformSource { std::string_view key, path; };
+struct TrackDetailTags {
+    int disc = 0;
+    std::string genre;
+};
 void setMediaCacheDirectory(std::filesystem::path directory);
 uint64_t mediaCacheRevision();
 std::vector<uint8_t> readEmbeddedArtwork(std::string_view path, size_t maxBytes, std::stop_token stop);
+TrackDetailTags readTrackDetailTags(std::string_view path, std::stop_token stop);
+std::optional<TrackDetailTags> cachedTrackDetailTags(std::string_view key, std::string_view path);
 std::optional<MediaWaveform> cachedWaveform(std::string_view key, std::string_view path);
 void prefetchWaveforms(WaveformSource next, WaveformSource previous);
 std::optional<std::filesystem::path> cachedRemoteCover(std::string_view key, std::string_view path);

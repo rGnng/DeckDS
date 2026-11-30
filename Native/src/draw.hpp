@@ -70,7 +70,7 @@ public:
     std::vector<std::string> wrapText(std::string_view text, float width, Size size, Face type, bool strong);
     // A zero pixel size uses the SVG at the requested rectangle in every theme.
     void icon(std::string_view name, Rect target, Color tint, int pixelSize = 32, float rotation = 0.f);
-    void art(const Track* track, Rect target, float corner = 0);
+    void art(const Track* track, Rect target, float corner = 0, bool framed = false);
     void vuDial(Rect area);
     void texture(SDL_Texture* texture, Rect target, float opacity = 1, float rotation = 0.f);
 

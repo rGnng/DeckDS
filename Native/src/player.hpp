@@ -55,6 +55,7 @@ public:
     bool shuffle = false, playing = false, mute = false, sfx = true;
     bool currentStarted = false;
     unsigned catalogRevision = 0;
+    unsigned libraryRevision() const { return mediaLibraryRevision; }
     double seconds = 0;
     void useBluetoothAudio(bool active) { bluetoothAudio = active; }
 
@@ -99,6 +100,7 @@ private:
     SDL_AudioStream* output = nullptr;
     SDL_AudioStream* speakerStream = nullptr;
     bool mediaLibraryActive = false;
+    unsigned mediaLibraryRevision = 0;
     int disabledTrackCount = 0;
     std::vector<MediaFile> mediaFiles;
     std::unique_ptr<MediaPlayback> mediaPlayback;

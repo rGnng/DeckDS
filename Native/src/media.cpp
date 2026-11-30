@@ -615,6 +615,20 @@ void validateSongIds(const MediaLibrary& library)
 
 bool mediaSupported() { return true; }
 
+TrackDetailTags readTrackDetailTags(std::string_view path, std::stop_token stop)
+{
+    const auto file = openFile(std::string(path), &stop);
+    if (!file)
+        return {};
+    int index = av_find_best_stream(file.get(), AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    if (index < 0 && avformat_find_stream_info(file.get(), nullptr) >= 0)
+        index = av_find_best_stream(file.get(), AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    if (index < 0)
+        return {};
+    const auto& stream = *file->streams[index];
+    return {positivePrefix(tag(*file, stream, "disc")), tag(*file, stream, "genre")};
+}
+
 bool initializeMusicIndex(const std::filesystem::path& database, const std::filesystem::path& previousRoot,
                           std::string_view previousSyncUrl)
 {
@@ -1327,6 +1341,7 @@ int MediaDecoder::read(std::span<float> stereo)
 }
 #else
 bool mediaSupported() { return false; }
+TrackDetailTags readTrackDetailTags(std::string_view, std::stop_token) { return {}; }
 bool initializeMusicIndex(const std::filesystem::path&, const std::filesystem::path&, std::string_view) { return false; }
 std::vector<MusicFolder> musicFolders(const std::filesystem::path&) { return {}; }
 MediaLibrary loadMusicIndex(const std::filesystem::path&) { return {}; }

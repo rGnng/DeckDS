@@ -54,7 +54,7 @@ bool DeckUi::loadSettings(std::istream& settings, const MusicIdAliases& aliases)
             readRange(input, theme, 0, static_cast<int>(Theme::Vfd));
             readRange(input, scaleMode, 0, static_cast<int>(PreviewScale::Count) - 1);
             readRange(input, brightness, 0, static_cast<int>(std::size(brightnessLevels)) - 1);
-            readRange(input, stage, 0, 2);
+            readRange(input, stage, 0, static_cast<int>(TopView::Count) - 1);
             for (auto& accent : themeAccents)
                 readRange(input, accent, 0, 3);
         } else if (key == "system") {
@@ -131,7 +131,7 @@ void DeckUi::saveSettings(std::ostream& settings) const
 {
     settings << settingsVersion << '\n'
              << "display " << static_cast<int>(theme) << ' ' << static_cast<int>(scaleMode) << ' '
-             << brightness << ' ' << stage;
+             << brightness << ' ' << static_cast<int>(stage);
     for (const int accent : themeAccents)
         settings << ' ' << accent;
     settings << "\nsystem 0 " << pocket << ' ' << clock24h << ' ' << clockOffsetMinutes

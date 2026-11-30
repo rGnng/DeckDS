@@ -10,10 +10,12 @@ struct Meter {
     void update(const Player& player, double dt, bool analyzeSpectrum = false);
 };
 
-void drawStage(Draw& draw, const Player& player, const Meter& meter, int stage, float stageCentering);
+enum class TopView { Cover, Vu, Spectrum, Details, Count };
+void drawStage(Draw& draw, const Player& player, const Meter& meter, TopView view,
+               float progressSlide, float titleMarqueeTime, const std::optional<TrackDetailTags>& tags);
 enum class TopConnection { Offline, WiFi, CarPlay };
-void drawTopChrome(Draw& draw, const Player& player, float dockTitle, std::string_view clockText,
+void drawTopChrome(Draw& draw, const Player& player, float titleOpacity, std::string_view clockText,
                    int batteryPercent, bool batteryCharging, TopConnection connection, bool bluetoothConnected,
-                   std::optional<float> syncPhase, float progressSlide, float stageCentering);
+                   std::optional<float> syncPhase, float progressSlide, float titleMarqueeTime);
 void drawWaveform(Draw& draw, const Player& player, const std::optional<MediaWaveform>& decoded,
                   Rect area, float reveal, float loadReveal);

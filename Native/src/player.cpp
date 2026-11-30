@@ -133,6 +133,7 @@ std::vector<int> Player::removeMediaTracks(std::span<const std::string> ids)
 
 void Player::rebuildMediaTracks()
 {
+    ++mediaLibraryRevision;
     tracks.clear();
     tracks.reserve(mediaFiles.size());
     disabledTrackCount = 0;

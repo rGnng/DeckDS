@@ -7,11 +7,34 @@
 
 namespace {
 constexpr float pi = std::numbers::pi_v<float>;
-constexpr Rect topArt{24, 118, 544, 544};
+constexpr float statusBarHeight = 64.f;
+constexpr float coverSide = 528.f;
+constexpr Rect stageTitle{24, 648, 976, 48};
+constexpr float centeredStageTitleY = (632.f + 768.f - stageTitle.h) / 2.f;
+constexpr Rect detailArt{24, 136, 360, 360};
+constexpr float detailArtBottom = detailArt.y + detailArt.h;
+constexpr float detailTextX = detailArt.x + detailArt.w + 32;
+constexpr float detailTextWidth = 1024 - detailTextX - detailArt.x;
+constexpr float detailLineGap = 8.f;
+constexpr float detailTitleHeight = 56.f;
+constexpr float detailBadgeHeight = 42.f;
+constexpr Rect detailAlbum{detailTextX, detailArtBottom - 38, detailTextWidth, 38};
+constexpr Rect detailArtist{detailTextX, detailAlbum.y - detailAlbum.h - detailLineGap, detailTextWidth, detailAlbum.h};
+constexpr Rect detailTitle{detailTextX, detailArtist.y - detailTitleHeight - detailLineGap, detailTextWidth, detailTitleHeight};
+constexpr Rect detailNumber{detailTextX, detailTitle.y - detailBadgeHeight - detailLineGap, detailTextWidth, detailBadgeHeight};
+constexpr Rect detailYearGenre{detailArt.x, detailArtBottom + 16, detailArt.w, 36};
+constexpr Rect detailFormat{detailArt.x, detailYearGenre.y + detailYearGenre.h + 6, 1024.f - 2 * detailArt.x, 36};
+constexpr Size detailMetadataSize = Size::Body;
 constexpr float vuRedPosition = .72f;
 constexpr size_t spectrumCapacity = 16384;
 using SpectrumBands = decltype(Meter::band);
 using FftRoots = std::array<std::complex<float>, spectrumCapacity / 2 + 1>;
+
+float stageTitleY(float progressSlide)
+{
+    return even(std::lerp(stageTitle.y, centeredStageTitleY, progressSlide));
+}
+
 struct VuMark {
     float position, db;
     std::string_view label;
@@ -267,6 +290,71 @@ void spectrum(Draw& d, const Meter& meter)
         }
     }
 }
+
+void drawTrackDetails(Draw& d, const Track* track, float marqueeTime, const std::optional<TrackDetailTags>& tags)
+{
+    const auto& p = d.p();
+    d.art(track, detailArt, d.vfd() ? 2.f : 20.f, true);
+    if (!track)
+        return;
+
+    const int disc = tags ? tags->disc : (track->disc > 1 ? track->disc : 0);
+    std::string number;
+    if (track->number > 0) {
+        number = track->number < 10 ? "0" + std::to_string(track->number) : std::to_string(track->number);
+        if (disc > 0)
+            number = std::to_string(disc) + " - " + number;
+    } else if (disc > 0) {
+        number = "Disc " + std::to_string(disc);
+    }
+    if (!number.empty()) {
+        auto badge = detailNumber;
+        badge.w = std::min(badge.w, even(d.textWidth(number, detailMetadataSize, Face::Mono, true) + 24));
+        d.frame(badge, d.vfd() ? 2.f : 8.f, p.elevated, p.strong);
+        d.label(number, inset(badge, 8), detailMetadataSize, p.text, Face::Mono, Align::Center, true);
+    }
+
+    d.label(track->title, detailTitle, Size::Display, p.text, Face::Display, Align::Left, true, true,
+            700, marqueeTime);
+    d.label(track->artist, detailArtist, Size::Title, p.dim, Face::Display, Align::Left, false, true,
+            600, marqueeTime);
+    d.label(track->album, detailAlbum, detailMetadataSize, p.muted, Face::Display, Align::Left, false, true,
+            500, marqueeTime);
+
+    auto genreLine = detailYearGenre;
+    if (track->year > 0) {
+        const auto year = std::to_string(track->year);
+        auto yearBox = detailYearGenre;
+        yearBox.w = even(d.textWidth(year, detailMetadataSize, Face::Mono, true) + 4);
+        d.label(year, yearBox, detailMetadataSize, p.dim, Face::Mono, Align::Left, true);
+        genreLine.x += yearBox.w + 12;
+        genreLine.w -= yearBox.w + 12;
+    }
+    if (tags)
+        d.label(tags->genre, genreLine, detailMetadataSize, p.dim, Face::Display, Align::Left, false, true,
+                500, marqueeTime);
+
+    std::string format(track->format);
+    const auto appendFormat = [&](std::string_view part) {
+        if (part.empty())
+            return;
+        if (!format.empty())
+            format += " / ";
+        format += part;
+    };
+    if (track->bitDepth > 0)
+        appendFormat(std::to_string(track->bitDepth) + "-bit");
+    appendFormat(track->rate);
+
+    std::string bitrate(track->bitrate);
+    if (bitrate.empty() && track->bytes && track->duration > 0) {
+        const auto averageKbps = std::llround(8.0 * track->bytes / (1000.0 * track->duration));
+        if (averageKbps > 0)
+            bitrate = "~" + std::to_string(averageKbps) + " kbps";
+    }
+    appendFormat(bitrate);
+    d.label(format, detailFormat, detailMetadataSize, p.dim, Face::Display, Align::Left, false, true, 500, marqueeTime);
+}
 }
 
 void Meter::update(const Player& player, double dt, bool analyzeSpectrum)
@@ -318,35 +406,41 @@ void Meter::update(const Player& player, double dt, bool analyzeSpectrum)
     }
 }
 
-void drawStage(Draw& d, const Player& player, const Meter& meter, int stage, float stageCentering)
+void drawStage(Draw& d, const Player& player, const Meter& meter, TopView view,
+               float progressSlide, float titleMarqueeTime, const std::optional<TrackDetailTags>& tags)
 {
     const auto& p = d.p();
     d.clear(p.bg);
-    if (stage == 0) {
-        constexpr float centeredCoverY = (64.f + 768.f - topArt.h) / 2;
-        const float offsetY = even((centeredCoverY - topArt.y) * stageCentering);
-        if (const auto* track = player.track()) {
-            d.label(track->title, {604, 310 + offsetY, 396, 54}, Size::Display, p.text, Face::Display, Align::Left, true, true, 700);
-            d.label(track->artist, {604, 382 + offsetY, 396, 38}, Size::Title, p.dim, Face::Display, Align::Left, false, true, 600);
-            d.label(track->album, {604, 435 + offsetY, 396, 38}, Size::Title, p.muted, Face::Display, Align::Left, false, true, 500);
-        }
-        d.art(player.track(), {topArt.x, topArt.y + offsetY, topArt.w, topArt.h}, d.vfd() ? 2.f : 24.f);
-    } else if (stage == 1) {
+    switch (view) {
+    case TopView::Cover: {
+        const float y = (statusBarHeight + stageTitleY(progressSlide) - coverSide) / 2.f;
+        d.art(player.track(), {(1024.f - coverSide) / 2.f, y, coverSide, coverSide},
+              d.vfd() ? 2.f : 24.f, true);
+        break;
+    }
+    case TopView::Vu:
         vu(d, 24, meter.needle[0], meter.peak[0], "LEFT");
         vu(d, 522, meter.needle[1], meter.peak[1], "RIGHT");
-    } else {
+        break;
+    case TopView::Spectrum:
         spectrum(d, meter);
+        break;
+    case TopView::Details:
+        drawTrackDetails(d, player.track(), titleMarqueeTime, tags);
+        break;
+    case TopView::Count:
+        break;
     }
 }
 
-void drawTopChrome(Draw& d, const Player& player, float dockTitle, std::string_view clockText,
+void drawTopChrome(Draw& d, const Player& player, float titleOpacity, std::string_view clockText,
                    int batteryPercent, bool batteryCharging, TopConnection connection, bool bluetoothConnected,
-                   std::optional<float> syncPhase, float progressSlide, float stageCentering)
+                   std::optional<float> syncPhase, float progressSlide, float titleMarqueeTime)
 {
     const auto& p = d.p();
     const auto* track = player.track();
-    d.rect({0, 0, 1024, 64}, p.elevated);
-    d.rect({0, 62, 1024, 2}, p.border);
+    d.rect({0, 0, 1024, statusBarHeight}, p.elevated);
+    d.rect({0, statusBarHeight - 2, 1024, 2}, p.border);
     constexpr float iconDim = 32.f;
     constexpr float iconY = 16.f;
     constexpr Size statusSize = Size::Body;
@@ -391,13 +485,11 @@ void drawTopChrome(Draw& d, const Player& player, float dockTitle, std::string_v
     }
 
     d.label(clockText, {clockX, 0, clockW, 62}, statusSize, p.dim, Face::Mono, Align::Right, false, false, statusWeight);
-    if (track && dockTitle > 0) {
-        constexpr float meterAreaBottom = 632;
-        constexpr float titleHeight = 48;
-        constexpr float centeredTitleY = (meterAreaBottom + 768 - titleHeight) / 2;
-        const float titleY = even(std::lerp(656.f, centeredTitleY, stageCentering));
-        d.label(track->title, {24, titleY, 976, titleHeight}, Size::Title, alpha(p.text, dockTitle),
-                Face::Display, Align::Center, true, true);
+    if (track && titleOpacity > 0) {
+        auto title = stageTitle;
+        title.y = stageTitleY(progressSlide);
+        d.label(track->title, title, Size::Title, alpha(p.text, titleOpacity), Face::Display,
+                Align::Center, true, true, 700, titleMarqueeTime);
     }
 
     if (progressSlide >= 1.f)
@@ -423,14 +515,12 @@ void drawTopChrome(Draw& d, const Player& player, float dockTitle, std::string_v
 }
 
 void drawWaveform(Draw& d, const Player& player, const std::optional<MediaWaveform>& decoded,
-                  Rect area, float reveal, float loadReveal)
+                  Rect r, float reveal, float loadReveal)
 {
     const auto& p = d.p();
-    d.frame(area, d.vfd() ? 2 : 10, p.bg, p.border);
     if (reveal <= 0.f)
         return;
 
-    const Rect r = inset(area, 2);
     const float center = r.y + r.h / 2;
     const auto* track = player.track();
     const bool local = track && !track->path.empty();

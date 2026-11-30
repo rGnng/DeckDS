@@ -20,7 +20,8 @@
 namespace {
 constexpr std::string_view tabNames[] = {"DECK", "ALBUMS", "ARTISTS", "PLAYLISTS", "SONGS", "QUEUE"};
 constexpr std::string_view tabIcons[] = {"nav-play", "album", "artist", "playlists", "tracks", "nav-queue"};
-constexpr std::string_view stageIcons[] = {"stage-cover", "stage-vu", "stage-spectrum"};
+constexpr std::array<std::string_view, static_cast<size_t>(TopView::Count)> stageIcons{
+    "stage-cover", "stage-vu", "stage-spectrum", "info"};
 constexpr std::string_view themeNames[] = {"Obsidian", "Ceramic", "VFD"};
 
 enum TrackOptId {
@@ -61,7 +62,6 @@ constexpr float queueLabelHold = .500f;
 constexpr float queueLabelFlip = .120f;
 constexpr float stageFadeSeconds = .060f;
 constexpr float progressPhaseSeconds = .080f;
-constexpr float stageCenteringSeconds = .050f;
 constexpr float catalogTop = 92.f;
 constexpr float catalogBottom = 752.f;
 constexpr float catalogToolbarHeight = 104.f;
@@ -291,7 +291,7 @@ void DeckUi::update(double dt)
         screenOff = false;
         player.pause();
     }
-    if (tab == Tab::Queue)
+    if (tab == Tab::Queue && tabContent == TabContent::Ready)
         rows();
     const auto previousVolume = outputVolume.level();
     outputVolume.update();
@@ -346,8 +346,11 @@ void DeckUi::update(double dt)
     }
     if (!displaysOff())
         rowMarqueeTime += step;
-    if (!displaysOff() && (stage != 0 || stageTime < 1))
-        meter.update(player, dt, stage == 2 || (stageTime < 1 && outgoingStage == 2));
+    const auto showing = [&](TopView view) {
+        return stage == view || (stageTime < 1.f && outgoingStage == view);
+    };
+    if (!displaysOff() && (showing(TopView::Vu) || showing(TopView::Spectrum)))
+        meter.update(player, dt, showing(TopView::Spectrum));
     stageTime = std::min(1.f, stageTime + step / stageFadeSeconds);
     tabTime = std::min(1.f, tabTime + step / .22f);
     if (tab == Tab::Queue)
@@ -360,7 +363,7 @@ void DeckUi::update(double dt)
         tabSlideDwell += step;
         if (tabSlideDwell >= .18f) {
             tabSlideCommitted = true;
-            setTab(slideTab);
+            setTab(slideTab, true);
             player.chime("deck", true);
         }
     }
@@ -373,11 +376,19 @@ void DeckUi::update(double dt)
     if (waveformChanged) {
         waveformTrackKey = waveformKey;
         deckWaveform.reset();
+        detailTags.reset();
+        titleMarqueeTime = detailMarqueeTime = 0.f;
+    } else if (track && !displaysOff()) {
+        titleMarqueeTime += step;
+        if (showing(TopView::Details))
+            detailMarqueeTime += step;
     }
     const bool waveformWasReady = !waveformChanged && (!local || deckWaveform.has_value());
     if (!displaysOff()) {
         if (local && !track->missing && !deckWaveform)
             deckWaveform = cachedWaveform(track->visualKey, track->path);
+        if (local && !track->missing && !detailTags && showing(TopView::Details))
+            detailTags = cachedTrackDetailTags(track->visualKey, track->path);
         if (player.hasMediaLibrary()) {
             const auto waveformSource = [&](int index) -> WaveformSource {
                 if (index < 0 || index >= static_cast<int>(player.tracks.size()))
@@ -396,14 +407,12 @@ void DeckUi::update(double dt)
         const float slideRemaining = std::max(0.f, 1.f - deckProgressTransition) * progressPhaseSeconds;
         deckProgressTransition = std::min(2.f, deckProgressTransition + progressStep);
         const float timeAfterSlide = std::max(0.f, step - slideRemaining);
-        stageCentering = std::min(1.f, stageCentering + timeAfterSlide / stageCenteringSeconds);
         if (!waveformWasReady)
             waveformLoadProgress = 0.f;
         else
             waveformLoadProgress = std::min(1.f, waveformLoadProgress + timeAfterSlide / progressPhaseSeconds);
     } else {
         deckProgressTransition = std::max(0.f, std::min(1.f, deckProgressTransition) - progressStep);
-        stageCentering = std::max(0.f, stageCentering - step / stageCenteringSeconds);
         waveformLoadProgress = (!local || deckWaveform) ? 1.f : 0.f;
     }
 
@@ -511,18 +520,19 @@ void DeckUi::upper(Draw& d, SDL_Texture* fadeLayer)
         d.clear(color(0x000000));
         return;
     }
-    float title = stage != 0 ? 1.f : 0.f;
+    const float progressSlide = std::min(1.f, deckProgressTransition);
+    float titleOpacity = stage == TopView::Details ? 0.f : 1.f;
     if (stageTime < 1 && fadeLayer && stage != outgoingStage) {
         auto* target = SDL_GetRenderTarget(d.renderer);
         SDL_SetRenderTarget(d.renderer, fadeLayer);
-        drawStage(d, player, meter, stage, stageCentering);
+        drawStage(d, player, meter, stage, progressSlide, detailMarqueeTime, detailTags);
         SDL_SetRenderTarget(d.renderer, target);
-        drawStage(d, player, meter, outgoingStage, stageCentering);
+        drawStage(d, player, meter, outgoingStage, progressSlide, detailMarqueeTime, detailTags);
         const float fade = stageTime * stageTime * (3 - 2 * stageTime);
         d.texture(fadeLayer, fullPanel, fade);
-        title = std::lerp(outgoingStage != 0 ? 1.f : 0.f, title, fade);
+        titleOpacity = std::lerp(outgoingStage == TopView::Details ? 0.f : 1.f, titleOpacity, fade);
     } else {
-        drawStage(d, player, meter, stage, stageCentering);
+        drawStage(d, player, meter, stage, progressSlide, detailMarqueeTime, detailTags);
     }
     std::optional<float> syncPhase;
     const auto* current = player.track();
@@ -534,8 +544,8 @@ void DeckUi::upper(Draw& d, SDL_Texture* fadeLayer)
     }
     const auto connection = carPlayConnected ? TopConnection::CarPlay :
                             wifiConnected ? TopConnection::WiFi : TopConnection::Offline;
-    drawTopChrome(d, player, title, clockString(), batteryPercent, batteryCharging, connection, bluetoothConnected(),
-                  syncPhase, std::min(1.f, deckProgressTransition), stageCentering);
+    drawTopChrome(d, player, titleOpacity, clockString(), batteryPercent, batteryCharging, connection, bluetoothConnected(),
+                  syncPhase, progressSlide, titleMarqueeTime);
     if (!screenBacklight.available())
         d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
 }
@@ -553,7 +563,11 @@ void DeckUi::lower(Draw& d)
     tabs(d);
     if (tab == Tab::Deck) {
         transport(d);
+    } else if (tabContent == TabContent::ShowTabs) {
+        tabContent = TabContent::PrepareList;
     } else {
+        if (tabContent == TabContent::PrepareList)
+            restoreTabList();
         catalog(d);
         if (keyboardHeight > 1 && sheet == Sheet::None)
             keypadUi(d);
@@ -778,7 +792,9 @@ void DeckUi::transport(Draw& d)
     const auto& p = d.p();
     const auto* track = player.track();
 
-    d.frame({16, 92, 992, 240}, d.vfd() ? 2 : 16, p.card, p.border);
+    constexpr float playbackBorder = 2.f;
+    const float playbackRadius = d.vfd() ? 2.f : 16.f;
+    d.frame(deckPlaybackCard, playbackRadius, p.card, p.border, playbackBorder);
     const std::string elapsed = timecode(player.seconds);
     const std::string duration = timecode(track ? track->duration : 0);
     const std::string total = "/ " + duration;
@@ -825,7 +841,16 @@ void DeckUi::transport(Draw& d)
     };
     shortcutButton({790, 108, 84, 48}, Action::Context, player.current, "more", "keycap-y", 26, 24, 32, p.elevated, 12);
     shortcutButton({886, 108, 100, 48}, Action::Settings, 0, "settings", "keycap-sel", 46, 24, 32, p.elevated, 12);
-    drawWaveform(d, player, deckWaveform, deckWave, smooth(deckProgressTransition - 1.f),
+    const auto cardInterior = inset(deckPlaybackCard, playbackBorder);
+    const float interiorRadius = playbackRadius - playbackBorder;
+    d.clip(deckWave);
+    d.round(cardInterior, interiorRadius, p.bg);
+    d.unclip();
+    d.rect({cardInterior.x, deckWave.y, cardInterior.w, playbackBorder}, p.border);
+
+    auto signalArea = inset(deckWave, playbackBorder);
+    signalArea.h -= interiorRadius;
+    drawWaveform(d, player, deckWaveform, signalArea, smooth(deckProgressTransition - 1.f),
                  smooth(waveformLoadProgress));
     hit(deckWave, Action::Scrub);
 
@@ -869,7 +894,7 @@ void DeckUi::transport(Draw& d)
     }
 
     constexpr int quickPadIconSize = 48;
-    shortcutButton({16, 646, 236, 104}, Action::Stage, 0, stageIcons[stage], "keycap-x", 26,
+    shortcutButton({16, 646, 236, 104}, Action::Stage, 0, stageIcons[static_cast<size_t>(stage)], "keycap-x", 26,
                    quickPadIconSize, quickPadIconSize, p.card, 14);
     button(d, {268, 646, 236, 104}, Action::Shuffle, 0, "shuffle", {}, false, false, quickPadIconSize,
            std::nullopt, player.shuffle ? p.text : p.muted, quickPadIconSize, 14, player.shuffle);
@@ -880,18 +905,52 @@ void DeckUi::transport(Draw& d)
            false, false, quickPadIconSize, std::nullopt, p.dim, quickPadIconSize);
 }
 
-const std::vector<DeckUi::Row>& DeckUi::rows() const
+DeckUi::RootCatalog* DeckUi::rootCatalog() const
 {
+    if (!details.empty() || !query.empty())
+        return nullptr;
+    switch (tab) {
+    case Tab::Albums: return &rootCatalogs[0];
+    case Tab::Artists: return &rootCatalogs[1];
+    case Tab::Songs: return &rootCatalogs[2];
+    default: return nullptr;
+    }
+}
+
+bool DeckUi::rootCatalogCurrent(const RootCatalog& root) const
+{
+    return root.libraryRevision == player.libraryRevision() && root.sort == sortField &&
+           root.ascending == ascending && root.grid == (tab == Tab::Albums && albumsInGrid);
+}
+
+const DeckUi::CatalogRows& DeckUi::list() const
+{
+    if (auto* root = rootCatalog()) {
+        if (!rootCatalogCurrent(*root)) {
+            rebuildCatalogCache(root->list);
+            root->libraryRevision = player.libraryRevision();
+            root->sort = sortField;
+            root->ascending = ascending;
+            root->grid = tab == Tab::Albums && albumsInGrid;
+        }
+        return root->list;
+    }
     if (!rowsValid || cachedPlayerRevision != player.catalogRevision) {
-        rebuildCatalogCache();
+        rebuildCatalogCache(catalogRows);
         cachedPlayerRevision = player.catalogRevision;
         rowsValid = true;
     }
-    return cachedRows;
+    return catalogRows;
 }
 
-void DeckUi::rebuildCatalogCache() const
+const std::vector<DeckUi::Row>& DeckUi::rows() const
 {
+    return list().rows;
+}
+
+void DeckUi::rebuildCatalogCache(CatalogRows& cache) const
+{
+    auto& [cachedRows, cachedHeaders, cachedContentHeight, cachedUpNextOffset, cachedArtistAlbumCount] = cache;
     cachedRows.clear();
     cachedHeaders.clear();
     cachedContentHeight = 0;
@@ -1038,8 +1097,23 @@ void DeckUi::rebuildCatalogCache() const
             std::ranges::stable_sort(row.ids, {}, albumPosition);
 
     if (details.empty() && tab != Tab::Queue && tab != Tab::Playlists && tab != Tab::Deck) {
-        std::stable_sort(cachedRows.begin(), cachedRows.end(), [&](const Row& a, const Row& b) {
+        struct SortKey {
+            size_t index;
+            std::string title, primary;
+        };
+        std::vector<SortKey> keys;
+        keys.reserve(cachedRows.size());
+        for (size_t i = 0; i < cachedRows.size(); ++i) {
+            const auto& row = cachedRows[i];
+            const auto& track = player.tracks[std::max(0, row.cover)];
+            const auto primary = sortField == SortField::Artist ? track.artist :
+                                 sortField == SortField::Album ? track.album : std::string_view{};
+            keys.push_back({i, normalize(row.title), normalize(primary)});
+        }
+        std::stable_sort(keys.begin(), keys.end(), [&](const SortKey& left, const SortKey& right) {
             int cmp = 0;
+            const auto& a = cachedRows[left.index];
+            const auto& b = cachedRows[right.index];
             const auto& ta = player.tracks[std::max(0, a.cover)];
             const auto& tb = player.tracks[std::max(0, b.cover)];
             switch (sortField) {
@@ -1050,10 +1124,10 @@ void DeckUi::rebuildCatalogCache() const
                 cmp = (a.year != b.year) ? (a.year < b.year ? -1 : 1) : 0;
                 break;
             case SortField::Artist:
-                cmp = normalize(ta.artist).compare(normalize(tb.artist));
+                cmp = left.primary.compare(right.primary);
                 break;
             case SortField::Album:
-                cmp = normalize(ta.album).compare(normalize(tb.album));
+                cmp = left.primary.compare(right.primary);
                 if (cmp == 0)
                     cmp = (ta.disc != tb.disc) ? (ta.disc < tb.disc ? -1 : 1)
                         : (ta.number != tb.number ? (ta.number < tb.number ? -1 : 1) : 0);
@@ -1068,9 +1142,14 @@ void DeckUi::rebuildCatalogCache() const
                 break;
             }
             if (cmp == 0)
-                cmp = normalize(a.title).compare(normalize(b.title));
+                cmp = left.title.compare(right.title);
             return ascending ? (cmp < 0) : (cmp > 0);
         });
+        std::vector<Row> sorted;
+        sorted.reserve(keys.size());
+        for (const auto& key : keys)
+            sorted.push_back(std::move(cachedRows[key.index]));
+        cachedRows = std::move(sorted);
     }
 
     if (details.empty() && !query.empty()) {
@@ -1202,7 +1281,8 @@ void DeckUi::drawScrollbar(Draw& d, Rect rail, float pos, float limit, Action ac
 void DeckUi::catalog(Draw& d)
 {
     const auto& p = d.p();
-    const auto& entries = rows();
+    const auto& layout = list();
+    const auto& entries = layout.rows;
     const bool root = details.empty();
     const bool isQueue = tab == Tab::Queue;
     const float scrollStart = catalogScrollStart();
@@ -1281,8 +1361,8 @@ void DeckUi::catalog(Draw& d)
             headerSub = std::to_string(detail.ids.size()) +
                         (detail.ids.size() == 1 ? " song — " : " songs — ") + timecode(totalSec);
         } else if (detail.source == Tab::Artists) {
-            headerSub = std::to_string(cachedArtistAlbumCount) +
-                        (cachedArtistAlbumCount == 1 ? " Album, " : " Albums, ") +
+            headerSub = std::to_string(layout.artistAlbumCount) +
+                        (layout.artistAlbumCount == 1 ? " Album, " : " Albums, ") +
                         std::to_string(detail.ids.size()) + (detail.ids.size() == 1 ? " Song" : " Songs");
         }
         const float maxTextW = std::max(0.f, btnBoxes[0].x - titleX - 16.f);
@@ -1382,7 +1462,7 @@ void DeckUi::catalog(Draw& d)
     d.clip(listBox);
     hitClip = listBox;
 
-    for (const auto& hdr : cachedHeaders) {
+    for (const auto& hdr : layout.headers) {
         const float hy = top + catalogInset + hdr.y - yPos;
         if (hy + 32.f <= top || hy >= maxBottom)
             continue;
@@ -1407,11 +1487,15 @@ void DeckUi::catalog(Draw& d)
             d.label(emptyMsg, {16, top, 914, listBox.h - oskPad}, Size::Body, p.muted, Face::Display, Align::Center);
     }
 
-    for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
+    const float visibleStart = yPos - catalogInset;
+    const auto first = std::ranges::partition_point(entries, [visibleStart](const Row& row) {
+        return row.box.y + row.box.h <= visibleStart;
+    });
+    for (int i = static_cast<int>(first - entries.begin()); i < static_cast<int>(entries.size()); ++i) {
         const auto& row = entries[i];
         const Rect cell{row.box.x, top + catalogInset + row.box.y - yPos, row.box.w, row.box.h};
-        if (cell.y + cell.h <= top || cell.y >= maxBottom)
-            continue;
+        if (cell.y >= maxBottom)
+            break;
         if (row.queuePart == QueuePart::EmptyUpNext) {
             d.label("Empty", cell, Size::Body, p.muted,
                     Face::Display, Align::Center);
@@ -1577,7 +1661,7 @@ void DeckUi::catalog(Draw& d)
     std::vector<std::string> ticks;
     const bool emptyUpNext = !entries.empty() && entries.back().queuePart == QueuePart::EmptyUpNext;
     const int count = static_cast<int>(entries.size()) - (emptyUpNext ? 1 : 0);
-    const bool showNumbers = count > 0 && (!emptyUpNext || yPos < cachedUpNextOffset);
+    const bool showNumbers = count > 0 && (!emptyUpNext || yPos < layout.upNextOffset);
     const auto itemNumber = [&](int index) {
         if (!isQueue)
             return index + 1;
@@ -1620,14 +1704,11 @@ void DeckUi::catalog(Draw& d)
     drawScrollbar(d, rail, railOffset, catalogRailLimit, Action::Rail, ticks);
 
     if (railPopup > 0 && showNumbers && catalogRailLimit > 0) {
-        int nearIdx = 0;
-        for (int i = 0; i < count; ++i) {
-            if (entries[i].box.y + entries[i].box.h * .5f >= railOffset) {
-                nearIdx = i;
-                break;
-            }
-            nearIdx = i;
-        }
+        const auto numberedRows = std::span(entries).first(count);
+        const auto near = std::ranges::partition_point(numberedRows, [railOffset](const Row& row) {
+            return row.box.y + row.box.h * .5f < railOffset;
+        });
+        const int nearIdx = std::min(count - 1, static_cast<int>(near - numberedRows.begin()));
         std::string hero = std::to_string(itemNumber(nearIdx));
         if (root && !isQueue && tab != Tab::Playlists) {
             const auto spec = activeSortSpec();
@@ -2442,7 +2523,7 @@ void DeckUi::scrollWithStick(float seconds)
         targetSettingsScroll(scrollBy(settingsScroll, settingsLimit), false);
     } else if (sheet == Sheet::Output || sheet == Sheet::Info) {
         sheetListScroll = scrollBy(sheetListScroll, sheetListLimit);
-    } else if (sheet == Sheet::None && tab != Tab::Deck) {
+    } else if (sheet == Sheet::None && tab != Tab::Deck && tabContent == TabContent::Ready) {
         const float next = scrollBy(scroll, scrollLimit, catalogScrollStart());
         if (next != scroll) {
             targetScroll(next, false);
@@ -2485,7 +2566,8 @@ float DeckUi::expectedCatalogHeight() const
 float DeckUi::catalogScrollLimit(float viewHeight, float keyboardPad) const
 {
     // Keep Up Next at the top even when the queue is short or empty.
-    return std::max(cachedUpNextOffset, catalogInset + cachedContentHeight + catalogEndPadding + keyboardPad - viewHeight);
+    const auto& layout = list();
+    return std::max(layout.upNextOffset, catalogInset + layout.contentHeight + catalogEndPadding + keyboardPad - viewHeight);
 }
 
 DeckUi::RowKey::RowKey(const Row& row)
@@ -2505,20 +2587,25 @@ bool DeckUi::RowKey::matches(const Row& row) const
     return row.title == title && (source != Tab::Albums || row.subtitle == subtitle);
 }
 
-DeckUi::CatalogPosition DeckUi::catalogPosition() const
+DeckUi::CatalogPosition DeckUi::catalogPosition(bool useDisplayedRows) const
 {
-    const auto& entries = rows();
+    const auto* root = rootCatalog();
+    const auto& entries = useDisplayedRows ? (root ? root->list.rows : catalogRows.rows) : rows();
     CatalogPosition position{scrollTarget, selection, std::nullopt};
     if (selection >= 0 && selection < static_cast<int>(entries.size()))
         position.item.emplace(entries[selection]);
     return position;
 }
 
-void DeckUi::rememberRootPosition()
+void DeckUi::rememberRootPosition(bool useDisplayedRows)
 {
     // Search clears on a tab change. Keep the position in the unfiltered catalog.
-    if (tab != Tab::Deck && tab != Tab::Queue && details.empty() && query.empty() && input != Input::Search)
-        rootPositions[static_cast<int>(tab)] = catalogPosition();
+    if (tabContent == TabContent::Ready && tab != Tab::Deck && tab != Tab::Queue &&
+        details.empty() && query.empty() && input != Input::Search) {
+        const auto* root = rootCatalog();
+        if (!useDisplayedRows || (root ? root->libraryRevision.has_value() : rowsValid))
+            rootPositions[static_cast<int>(tab)] = catalogPosition(useDisplayedRows);
+    }
 }
 
 void DeckUi::restoreCatalogPosition(const CatalogPosition& position, bool revealItem)
@@ -2563,7 +2650,7 @@ DeckUi::CatalogPosition DeckUi::defaultCatalogPosition() const
         return row.queuePart == QueuePart::UpNext || row.queuePart == QueuePart::EmptyUpNext;
     });
     position.selection = static_cast<int>(target - entries.begin());
-    position.scroll = cachedUpNextOffset;
+    position.scroll = catalogRows.upNextOffset;
     return position;
 }
 
@@ -2579,13 +2666,13 @@ void DeckUi::keepSelectedVisible()
     const auto& row = entries[selection];
     const bool firstUpNext = row.queuePart == QueuePart::UpNext && row.queueIndex == 0;
     if (row.queuePart == QueuePart::EmptyUpNext || firstUpNext) {
-        if (scrollTarget != cachedUpNextOffset)
-            targetScroll(cachedUpNextOffset);
+        if (scrollTarget != catalogRows.upNextOffset)
+            targetScroll(catalogRows.upNextOffset);
         return;
     }
     const Rect box = row.box;
     const float visible = std::max(60.f, expectedListH - oskPad);
-    const float firstOffset = row.queuePart == QueuePart::UpNext ? cachedUpNextOffset : 0.f;
+    const float firstOffset = row.queuePart == QueuePart::UpNext ? catalogRows.upNextOffset : 0.f;
     float target = firstOffset > 0.f ? std::max(scrollTarget, firstOffset) : scrollTarget;
     if (box.y < target)
         target = std::max(firstOffset, box.y - 4.f);
@@ -2701,7 +2788,9 @@ void DeckUi::setMuted(bool mute)
 void DeckUi::cycleStage()
 {
     outgoingStage = stage;
-    stage = (stage + 1) % 3;
+    stage = static_cast<TopView>((static_cast<int>(stage) + 1) % static_cast<int>(TopView::Count));
+    if (stage == TopView::Details)
+        detailMarqueeTime = 0.f;
     stageTime = 0;
 }
 
@@ -2733,14 +2822,14 @@ void DeckUi::power(bool down, bool repeated)
     }
 }
 
-void DeckUi::setTab(int index)
+void DeckUi::setTab(int index, bool deferList)
 {
     const int old = static_cast<int>(tab);
     if (index < 0 || index > 5) {
         player.chime("bump");
         return;
     }
-    rememberRootPosition();
+    rememberRootPosition(deferList);
     marqueeRow = touchSelectedTrack = -1;
     if (index != old) {
         sortFields[old] = sortField;
@@ -2760,14 +2849,34 @@ void DeckUi::setTab(int index)
     openSheet(Sheet::None);
     rowsValid = false;
     keypad = tab != Tab::Deck;
+    if (tab == Tab::Queue)
+        queueLabelTime = 0.f;
+    if (deferList && (index != old || tabContent != TabContent::Ready)) {
+        std::erase_if(hits, [](const Hit& hit) { return hit.action != Action::Tab; });
+        if (pressed && pressed->action != Action::Tab)
+            pressed.reset();
+        listPointer = false;
+        settleToolbarAfterWheel = false;
+        const auto* root = rootCatalog();
+        if (tab != Tab::Deck && (!root || !rootCatalogCurrent(*root))) {
+            // Show the selection this frame. Only the active tab can prepare a list on the next frame.
+            tabContent = TabContent::ShowTabs;
+            return;
+        }
+    }
+    restoreTabList();
+}
+
+void DeckUi::restoreTabList()
+{
+    tabContent = TabContent::Ready;
     if (tab == Tab::Deck) {
         selection = 0;
         targetScroll(0, false);
     } else if (tab == Tab::Queue) {
-        queueLabelTime = 0.f;
         restoreCatalogPosition(defaultCatalogPosition());
     } else {
-        restoreCatalogPosition(rootPositions[index]);
+        restoreCatalogPosition(rootPositions[static_cast<int>(tab)]);
     }
 }
 
@@ -2827,7 +2936,7 @@ void DeckUi::focusQueueCurrent()
 
 void DeckUi::followQueuePlaybackChange(int removedIndex, bool prepended)
 {
-    if (tab != Tab::Queue)
+    if (tab != Tab::Queue || tabContent != TabContent::Ready)
         return;
 
     // A press started before the queue changed carries an old row index.
@@ -2853,23 +2962,23 @@ void DeckUi::followQueuePlaybackChange(int removedIndex, bool prepended)
         else if (removedIndex >= 0 && contextQueueIndex > removedIndex)
             --contextQueueIndex;
     }
-    if (selection < 0 || selection >= static_cast<int>(cachedRows.size()))
+    if (selection < 0 || selection >= static_cast<int>(catalogRows.rows.size()))
         return;
 
     // Read the old cursor and viewport before rebuilding the queue rows.
-    const auto& previous = cachedRows[selection];
+    const auto& previous = catalogRows.rows[selection];
     const bool inPlayed = previous.queuePart == QueuePart::Played;
     if (inPlayed) {
         if (selection >= static_cast<int>(player.played.size())) {
             restoreCatalogPosition(defaultCatalogPosition());
             return;
         }
-        if (scrollTarget < cachedUpNextOffset)
+        if (scrollTarget < catalogRows.upNextOffset)
             return;
     }
 
     const int previousIndex = previous.queueIndex;
-    const float previousUpNextOffset = cachedUpNextOffset;
+    const float previousUpNextOffset = catalogRows.upNextOffset;
     const float height = expectedCatalogHeight();
     const bool cursorVisible = keypad && previous.box.y + previous.box.h > scrollTarget &&
                                previous.box.y < scrollTarget + height;
@@ -3049,6 +3158,8 @@ void DeckUi::closeInput(bool doConfirm)
 
 void DeckUi::back()
 {
+    if (tabContent != TabContent::Ready)
+        return;
     rowsValid = false;
     if (sheet == Sheet::MissingFiles) {
         answerMissingFiles(false);
@@ -3102,7 +3213,7 @@ void DeckUi::activate(Action action, int data)
     lastData = data;
     releaseTime = .11f;
     switch (action) {
-    case Action::Tab: setTab(data); return;
+    case Action::Tab: setTab(data, true); return;
     case Action::Settings: openSheet(Sheet::Settings); break;
     case Action::CarSettings: showCarSettings(false); break;
     case Action::CarAudio:
@@ -3123,7 +3234,7 @@ void DeckUi::activate(Action action, int data)
         break;
     case Action::Context: openContext(data); break;
     case Action::Previous: {
-        if (tab == Tab::Queue)
+        if (tab == Tab::Queue && tabContent == TabContent::Ready)
             rows();
         const auto revision = player.catalogRevision;
         const auto queueSize = player.queue.size();
@@ -3168,7 +3279,9 @@ void DeckUi::activate(Action action, int data)
         }
         break;
     }
-    case Action::Stage: cycleStage(); break;
+    case Action::Stage:
+        cycleStage();
+        return;
     case Action::Shuffle:
         player.toggleShuffle();
         break;
@@ -3476,7 +3589,8 @@ void DeckUi::pointer(float x, float y, int phase)
         tabSliding = tabSlideMoved = tabSlideCommitted = false;
         const Rect dragBox = scrollToolbar ? Rect{listBox.x, catalogTop, fullPanel.w - listBox.x,
                                                 catalogBottom - catalogTop} : listBox;
-        listPointer = sheet == Sheet::None && tab != Tab::Deck && !textInput() && inside(dragBox, x, y);
+        listPointer = sheet == Sheet::None && tab != Tab::Deck && tabContent == TabContent::Ready &&
+                      !textInput() && inside(dragBox, x, y);
         settingsPointer = sheet == Sheet::Settings && inside(settingsBox, x, y);
         sheetListPointer = (sheet == Sheet::Info || sheet == Sheet::Output) && inside(sheetListBox, x, y);
         pressTime = 0;
@@ -3491,10 +3605,16 @@ void DeckUi::pointer(float x, float y, int phase)
         });
         if (match != hits.rend()) {
             pressed = *match;
+            if (pressed->action == Action::Tab && y < 76.f) {
+                if (x < 88.f)
+                    pressed->data = static_cast<int>(tab) - 1;
+                else if (x >= 936.f)
+                    pressed->data = static_cast<int>(tab) + 1;
+            }
             pressVoice = voiceFor(match->action, match->data);
-            if (match->action == Action::Tab && match->data >= 0 && match->data < 6 && y < 76) {
+            if (pressed->action == Action::Tab && pressed->data >= 0 && pressed->data < 6 && y < 76) {
                 tabSliding = true;
-                slideTab = match->data;
+                slideTab = pressed->data;
                 tabSlideDwell = 0;
                 if (slideTab != static_cast<int>(tab)) {
                     tabStart = tabWidths;
@@ -3513,7 +3633,7 @@ void DeckUi::pointer(float x, float y, int phase)
                 scrubSettingsRail(y);
             } else if (match->action == Action::OutputRail) {
                 scrubOutputRail(y);
-            } else if (match->action == Action::Tab && (match->data < 0 || match->data >= 6)) {
+            } else if (pressed->action == Action::Tab && (pressed->data < 0 || pressed->data >= 6)) {
                 player.chime("bump");
             } else {
                 player.chime(pressVoice, false);
@@ -3603,7 +3723,7 @@ void DeckUi::pointer(float x, float y, int phase)
         pressed.reset();
         if (!tabSlideCommitted) {
             if (y < 140.f) {
-                setTab(slideTab);
+                setTab(slideTab, true);
                 player.chime("deck", true);
             } else {
                 tabStart = tabWidths;
@@ -3692,7 +3812,7 @@ void DeckUi::wheel(float direction)
         targetSettingsScroll(settingsScrollTarget - direction * 96);
         return;
     }
-    if (sheet != Sheet::None || tab == Tab::Deck || textInput())
+    if (sheet != Sheet::None || tab == Tab::Deck || tabContent != TabContent::Ready || textInput())
         return;
     if (tab == Tab::Queue && direction != 0)
         keypad = false;
@@ -3768,7 +3888,7 @@ void DeckUi::libraryKey(SDL_Keycode value)
 
     // Artist Detail mixed 2-col Albums + 1-col Songs navigation!
     if (detail && details.back().row.source == Tab::Artists) {
-        const int albCount = cachedArtistAlbumCount;
+        const int albCount = catalogRows.artistAlbumCount;
         int next = selection;
         if (value == SDLK_UP) {
             if (selection < albCount) {
@@ -4278,6 +4398,10 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         holdAction("stage", Action::Stage);
         return;
     }
+    if (tabContent == TabContent::ShowTabs)
+        return;
+    if (tabContent == TabContent::PrepareList)
+        restoreTabList();
     if (value == SDLK_S || value == SDLK_TAB) {
         if (tab == Tab::Deck) holdAction({}, Action::Settings);
         else if (tab == Tab::Playlists) holdAction({}, Action::NewPlaylist);
@@ -4287,7 +4411,9 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
     if (value == SDLK_Y && !repeated) {
         const Action action = tab == Tab::Deck ? Action::Context : Action::RowMenu;
         const int data = tab == Tab::Deck ? player.current : selection;
-        beginTwoStep({}, action, data, [this, action, data] {
+        beginTwoStep({}, action, data, [this, action, data, from = tab, depth = details.size()] {
+            if (tabContent != TabContent::Ready || tab != from || details.size() != depth)
+                return;
             activate(action, data);
             if (sheet == Sheet::Track)
                 keypad = true;
@@ -4344,7 +4470,8 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
                     beginTwoStep(v, uiAct, uiData,
                                  [this, value, from = tab, depth = details.size(), row = selection,
                                   toolbar = toolFocus, tool = toolSelection] {
-                        if (sheet == Sheet::None && tab == from && details.size() == depth && toolFocus == toolbar &&
+                        if (tabContent == TabContent::Ready && sheet == Sheet::None &&
+                            tab == from && details.size() == depth && toolFocus == toolbar &&
                             (toolbar ? toolSelection == tool : selection == row))
                             libraryKey(value);
                     });
@@ -4419,7 +4546,8 @@ void DeckUi::dismissMissingFiles()
 void DeckUi::removeMediaTracks(std::span<const std::string> ids)
 {
     cancelInput();
-    auto position = catalogPosition();
+    const bool listReady = tabContent == TabContent::Ready;
+    auto position = listReady ? catalogPosition() : CatalogPosition{};
     const auto indices = player.removeMediaTracks(ids);
     const auto remap = [&](int old) { return old >= 0 ? indices[old] : -1; };
     const auto remapPosition = [&](CatalogPosition& saved) {
@@ -4457,7 +4585,7 @@ void DeckUi::removeMediaTracks(std::span<const std::string> ids)
     touchSelectedTrack = remap(touchSelectedTrack);
     marqueeRow = -1;
     rowsValid = false;
-    if (tab != Tab::Deck)
+    if (tab != Tab::Deck && listReady)
         restoreCatalogPosition(position, true);
 }
 
@@ -4625,7 +4753,7 @@ void DeckUi::configureSnapshot(int preset)
     wifiConnected = true;
     clockBtnFocus = 1;
     themeAccents = {0, 0, 0};
-    stage = 0;
+    stage = TopView::Cover;
     setTab(0);
     rootPositions = {};
     for (int i = 0; i < 6; ++i)
@@ -4655,8 +4783,7 @@ void DeckUi::configureSnapshot(int preset)
     case 4: // SONGS scrolled all the way to the bottom (verify zero bottom clipping!)
         setTab(4);
         keypad = true;
-        rows();
-        selection = static_cast<int>(cachedRows.size()) - 1;
+        selection = static_cast<int>(rows().size()) - 1;
         keepSelectedVisible();
         scroll = scrollTarget;
         scrollTime = 1.f;
@@ -4687,7 +4814,7 @@ void DeckUi::configureSnapshot(int preset)
         theme = Theme::Vfd;
         wifiConnected = false;
         themeAccents[2] = 1;
-        stage = 1;
+        stage = TopView::Vu;
         break;
     case 11:
         theme = Theme::Ceramic;
@@ -4729,7 +4856,6 @@ void DeckUi::settleTab()
 {
     tabTime = 1.f;
     deckProgressTransition = tab == Tab::Deck ? 2.f : 0.f;
-    stageCentering = tab == Tab::Deck ? 1.f : 0.f;
     for (int i = 0; i < 6; ++i)
         tabWidths[i] = (i == static_cast<int>(tab) ? 260.f : 108.f);
     tabStart = tabWidths;
