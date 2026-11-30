@@ -172,5 +172,4 @@ dialog::backdrop { background: rgb(0 0 0 / 72%); }
 .debug-title { min-width: 0; }
 .debug-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: .4rem .75rem; }
 .debug-fields > * { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.debug-screenshot { aspect-ratio: 8 / 3; }
 .debug-log { height: clamp(8rem, 28vh, 16rem); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

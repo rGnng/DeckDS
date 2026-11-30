@@ -36,7 +36,11 @@
       </section>
       <section class="col-md-6">
         <div class="card h-100"><div class="card-body">
-          <h2 class="h6">Display &amp; Input</h2>
+          <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+            <h2 class="h6 mb-0">Display &amp; Input</h2>
+            <a class="btn btn-outline-secondary btn-sm flex-shrink-0" href="/debug/screenshot.png"
+               target="_blank" rel="noopener">Download Screenshot</a>
+          </div>
           <dl id="display-fields" class="debug-fields small mb-0"></dl>
         </div></div>
       </section>
@@ -44,24 +48,6 @@
         <div class="card h-100"><div class="card-body">
           <h2 class="h6">Library</h2>
           <dl id="library-fields" class="debug-fields small mb-0"></dl>
-        </div></div>
-      </section>
-      <section class="col-12">
-        <div class="card"><div class="card-body">
-          <div class="d-flex justify-content-between align-items-center gap-2 mb-2">
-            <div class="debug-title d-flex align-items-baseline gap-2">
-              <h2 class="h6 flex-shrink-0 mb-0">Screenshot</h2>
-              <span class="small text-body-secondary text-truncate" id="screenshot-status" role="status"></span>
-            </div>
-            <div class="d-flex flex-shrink-0 gap-2">
-              <button class="btn btn-outline-secondary btn-sm" id="screenshot-capture" type="button">Capture</button>
-              <a class="btn btn-outline-secondary btn-sm disabled" id="screenshot-download"
-                 aria-disabled="true" tabindex="-1" download="deckds-screenshot.png">Download PNG</a>
-            </div>
-          </div>
-          <div class="debug-screenshot border rounded overflow-hidden bg-body-tertiary">
-            <img class="w-100 h-100" id="screenshot-image" alt="DeckDS top screen on the left and bottom screen on the right" hidden>
-          </div>
         </div></div>
       </section>
       <section class="col-12">

@@ -172,9 +172,9 @@ struct DebugScreens {
 
 std::string encodeScreenshot(DebugScreens screens)
 {
-    CaptureSurface combined{SDL_CreateSurface(2048, 768, SDL_PIXELFORMAT_RGB24), SDL_DestroySurface};
+    CaptureSurface combined{SDL_CreateSurface(1024, 1536, SDL_PIXELFORMAT_RGB24), SDL_DestroySurface};
     const SDL_Rect top{0, 0, 1024, 768};
-    const SDL_Rect bottom{1024, 0, 1024, 768};
+    const SDL_Rect bottom{0, 768, 1024, 768};
     if (!combined || !screens.top || !screens.bottom ||
         !SDL_SetSurfaceBlendMode(screens.top.get(), SDL_BLENDMODE_NONE) ||
         !SDL_SetSurfaceBlendMode(screens.bottom.get(), SDL_BLENDMODE_NONE) ||
@@ -188,7 +188,14 @@ std::string encodeScreenshot(DebugScreens screens)
     const auto size = SDL_GetIOSize(stream.get());
     const auto* bytes = static_cast<const char*>(SDL_GetPointerProperty(
         SDL_GetIOProperties(stream.get()), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, nullptr));
-    return bytes && size > 0 ? std::string(bytes, static_cast<size_t>(size)) : std::string{};
+    // SDL_image writes RGB samples without a profile. Tag the PNG after its IHDR chunk.
+    constexpr int pngHeaderSize = 33;
+    constexpr char srgbChunk[] = "\0\0\0\1sRGB\0\xae\xce\x1c\xe9"; // Perceptual intent and its CRC.
+    if (!bytes || size < pngHeaderSize)
+        return {};
+    std::string png(bytes, static_cast<size_t>(size));
+    png.insert(pngHeaderSize, srgbChunk, sizeof(srgbChunk) - 1);
+    return png;
 }
 
 class Window {
@@ -359,6 +366,13 @@ public:
         const float scale = std::min(width / 1024.f, height / 768.f);
         const Rect placement{std::round((width - 1024 * scale) / 2), std::round((height - 768 * scale) / 2),
                              1024 * scale, 768 * scale};
+        const auto captureOutput = [&](CaptureSurface& screen) {
+            const SDL_Rect area{static_cast<int>(std::lround(placement.x * pixelRatio)),
+                                static_cast<int>(std::lround(placement.y * verticalPixelRatio)),
+                                static_cast<int>(std::lround(placement.w * pixelRatio)),
+                                static_cast<int>(std::lround(placement.h * verticalPixelRatio))};
+            screen.reset(SDL_RenderReadPixels(renderer, &area));
+        };
 #ifdef DECKDS_CARPLAY
         const bool projecting = showingCarPlay && !ui.displaysOff();
         if (projecting) {
@@ -370,13 +384,8 @@ public:
             SDL_SetRenderScale(renderer, pixelRatio, verticalPixelRatio);
             draw->clear(color(0x0c0d11));
             if (carPlay->render(renderer, placement)) {
-                if (screenshot) {
-                    const SDL_Rect area{static_cast<int>(placement.x * pixelRatio),
-                                        static_cast<int>(placement.y * verticalPixelRatio),
-                                        static_cast<int>(placement.w * pixelRatio),
-                                        static_cast<int>(placement.h * verticalPixelRatio)};
-                    screenshot->bottom.reset(SDL_RenderReadPixels(renderer, &area));
-                }
+                if (screenshot)
+                    captureOutput(screenshot->bottom);
                 lower = placement;
                 carPlayWindowSize = size;
                 carPlayFramePresented = SDL_RenderPresent(renderer);
@@ -390,7 +399,7 @@ public:
             SDL_SetRenderTarget(renderer, top);
             SDL_SetRenderScale(renderer, 1.f, 1.f);
             ui.upper(*draw, fade);
-            if (screenshot)
+            if (screenshot && kind == Pane::Both)
                 screenshot->top.reset(SDL_RenderReadPixels(renderer, nullptr));
         }
         if (bottom) {
@@ -406,7 +415,7 @@ public:
             } else
 #endif
                 ui.lower(*draw);
-            if (screenshot)
+            if (screenshot && kind == Pane::Both)
                 screenshot->bottom.reset(SDL_RenderReadPixels(renderer, nullptr));
         }
         SDL_SetRenderTarget(renderer, nullptr);
@@ -424,6 +433,8 @@ public:
             const bool integerScale = std::abs(backingScale - std::round(backingScale)) < .01f && backingScale >= 1.f;
             SDL_SetTextureScaleMode(panel, integerScale ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
             draw->texture(panel, placement);
+            if (screenshot)
+                captureOutput(kind == Pane::Lower ? screenshot->bottom : screenshot->top);
         }
         return SDL_RenderPresent(renderer);
     }

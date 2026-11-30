@@ -82,6 +82,7 @@ constexpr size_t libraryRequestLimit = 8192;
 constexpr std::string_view passwordPath = "/api/access/password";
 constexpr std::string_view loginPath = "/api/access/login";
 constexpr std::string_view screenshotPath = "/api/debug/screenshot";
+constexpr std::string_view screenshotPagePath = "/debug/screenshot.png";
 constexpr auto sessionCookie = "deckds_session";
 constexpr std::array<std::string_view, static_cast<size_t>(WebSetting::Count)> settingNames{
     "theme", "brightness", "clock", "sfx", "lid", "accent", "sfxVolume", "sfxOutput"};
@@ -357,7 +358,7 @@ MHD_Result respond(MHD_Connection* connection, unsigned status, std::string_view
     if (extraHeader)
         MHD_add_response_header(response, extraHeader, extraValue.data());
     MHD_add_response_header(response, "Content-Security-Policy",
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; "
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     const auto result = MHD_queue_response(connection, status, response);
     MHD_destroy_response(response);
@@ -641,35 +642,49 @@ struct WebConfig::Server {
             return errorResponse(connection, 405, "Method is unavailable.");
         }
 
-        if (!path.starts_with("/api/"))
+        const bool screenshotPage = path == screenshotPagePath;
+        if (!path.starts_with("/api/") && !screenshotPage)
             return errorResponse(connection, 404, "Page not found.");
         if (path == loginPath) {
             if (method == "POST")
                 return signIn(connection, body);
             return errorResponse(connection, 405, "Method is unavailable.");
         }
-        if (!authorized)
+        if (!authorized) {
+            if (screenshotPage && method == "GET")
+                return respond(connection, 303, "text/plain", "", "Location", "/login?next=debug");
             return errorResponse(connection, 401, "Sign in to Web Config.");
+        }
         if (path == passwordPath)
             return accessPassword(connection, method, body);
         const std::lock_guard lock(mutex);
-        if (path == screenshotPath) {
-            if (method == "POST") {
+        if (path == screenshotPath || screenshotPage) {
+            if (screenshotPage && method != "GET")
+                return errorResponse(connection, 405, "Method is unavailable.");
+            const char* requested = MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "capture");
+            if (method == "POST" || (screenshotPage && !requested)) {
                 if (screenshotId == completedScreenshotId) {
                     ++screenshotId;
                     screenshotRequested = true;
                 }
+                if (screenshotPage)
+                    return respond(connection, 303, "text/plain", "", "Location",
+                                   std::string(screenshotPagePath) + "?capture=" + std::to_string(screenshotId));
                 return respond(connection, 202, "application/json", "{\"capture\":" + std::to_string(screenshotId) + "}");
             }
-            const char* requested = MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "capture");
             const auto id = requested ? number<uint64_t>(requested).value_or(0) : 0;
             if (id != 0 && id == completedScreenshotId) {
                 if (screenshot.empty())
                     return errorResponse(connection, 503, "Unable to capture both screens.");
-                return respond(connection, 200, "image/png", screenshot);
+                return respond(connection, 200, "image/png", screenshot,
+                               "Content-Disposition", "inline; filename=\"deckds-screenshot.png\"");
             }
-            if (id != 0 && id == screenshotId)
+            if (id != 0 && id == screenshotId) {
+                if (screenshotPage)
+                    return respond(connection, 202, "text/html; charset=utf-8",
+                                   "<!doctype html><title>DeckDS Screenshot</title><p>Capturing…</p>", "Refresh", "1");
                 return respond(connection, 202, "application/json", "{}");
+            }
             return errorResponse(connection, 404, "Screenshot unavailable. Capture again.");
         }
         if (method == "GET") {
