@@ -72,6 +72,7 @@ bool initializeMusicIndex(const std::filesystem::path& database, const std::file
                           std::string_view previousSyncUrl = {});
 std::vector<MusicFolder> musicFolders(const std::filesystem::path& database);
 MediaLibrary loadMusicIndex(const std::filesystem::path& database);
+void backupMusicIndex(const std::filesystem::path& database, const std::filesystem::path& destination);
 MusicIdAliases musicIdAliases(const std::filesystem::path& database);
 void addMusicFolder(const std::filesystem::path& database, const std::filesystem::path& root, std::string_view identifier,
                     std::string_view previousSyncUrl = {}, std::string_view syncUrl = {});

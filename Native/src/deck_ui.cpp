@@ -12,6 +12,7 @@
 #include <numeric>
 #include <random>
 #include <set>
+#include <utility>
 
 // Keep the manual clock controls for when they are needed again.
 #define DECKDS_ENABLE_SET_CLOCK 0
@@ -2955,6 +2956,8 @@ void DeckUi::openSheet(Sheet next)
 {
     if (sheet == Sheet::Output && next != Sheet::Output && !bluetooth.busy())
         bluetooth.cancel();
+    if (next != sheet && (sheet == Sheet::Settings || sheet == Sheet::Car))
+        settingsSyncRequested = true;
     armedBluetoothDevice.clear();
     sheet = next;
     sheetListScroll = 0;
@@ -2995,6 +2998,11 @@ void DeckUi::closeCarSettings()
 {
     if (sheet == Sheet::Car)
         openSheet(Sheet::None);
+}
+
+bool DeckUi::takeSettingsSyncRequest()
+{
+    return std::exchange(settingsSyncRequested, false);
 }
 
 void DeckUi::openInput(Input field)

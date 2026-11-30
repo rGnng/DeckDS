@@ -2,6 +2,7 @@
 set -euo pipefail
 
 launcher_dir=$(dirname -- "$(readlink -f -- "$0")")
+cd -- "$launcher_dir"
 export SDL_VIDEODRIVER=kmsdrm
 export SDL_KMSDRM_ATOMIC=0
 export SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-pipewire,pulseaudio}

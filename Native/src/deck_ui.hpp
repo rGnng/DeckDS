@@ -73,10 +73,11 @@ public:
     void cancelInput();
     void showCarSettings(bool fromCarPlay);
     void closeCarSettings();
+    bool takeSettingsSyncRequest();
     bool canOpenCarPlay() const { return carPlayEnabled && carPlaySwitch != CarPlaySwitch::Busy; }
     bool carSettingsOpenedFromCarPlay() const { return sheet == Sheet::Car && carSettingsFromCarPlay; }
-    bool loadPreview(std::istream& settings, const MusicIdAliases& aliases = {});
-    void savePreview(std::ostream& settings) const;
+    bool loadSettings(std::istream& settings, const MusicIdAliases& aliases = {});
+    void saveSettings(std::ostream& settings) const;
     void useMediaLibrary(MediaLibrary library);
     bool musicRemovalPending() const { return missingFileCount != 0; }
     bool canScanMusic() const { return enabledMusicFolders && !musicScan && !musicRemovalPending(); }
@@ -199,6 +200,7 @@ private:
     std::array<bool, 6> sortDirections{false, false, true, false, false, false};
 
     Sheet sheet = Sheet::None;
+    bool settingsSyncRequested = false;
     bool carSettingsFromCarPlay = false;
     Sheet sheetBeforeMissingFiles = Sheet::None;
     size_t missingFileCount = 0;

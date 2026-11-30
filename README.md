@@ -40,7 +40,9 @@ In a top-level list or grid, tap **B** to reset the viewport and cursor to the s
 
 On the Deck tab, **Tab** opens Settings. **Time Format** switches the computer’s local time between 12-hour and 24-hour display on the top screen.
 
-The SDL3 preview remembers display and audio settings, library layout and sorting, and the last tab across relaunches. It restores favorites, playlists, the queue, and the last track and position. Playback opens paused.
+DeckDS remembers the theme, accent colors, audio settings, library layout and sorting, and the last tab. It restores favorites, playlists, the queue, and the last track and position. Playback opens paused.
+
+DeckDS stores settings in `./conf/settings.conf` and the library index in `./conf/library.sqlite`, relative to its working directory. The nibOS launcher uses its own directory. You can set `DECKDS_CONFIG_DIR` to choose another location. On macOS, when Finder opens DeckDS with `/` as its working directory, DeckDS uses the `conf` subdirectory of its application support folder. First launch imports existing DeckDS preferences and the library index when the destination is empty.
 
 Queue shows Played and Up Next with the current song between them. Opening Queue starts at Up Next and focuses its first song. Selecting a song plays it immediately and keeps the remaining Up Next order. After the queue finishes, Play starts the played sequence again.
 
@@ -124,7 +126,7 @@ open -n Native/build/DeckDS.app --args --music-path "/path/to/Music"
 Native/build/DeckDS --music-path "/path/to/Music"
 ```
 
-Use **Music Folder** in the preview’s left column to add a music folder. DeckDS opens the combined catalog from `library.sqlite` in its local preferences, then checks the configured folders in the background. Source files are read-only. The combined library keeps its saved playback position, queue, history, favorites, and playlists across restarts.
+Use **Music Folder** in the preview’s left column to add a music folder. DeckDS opens the combined catalog from `conf/library.sqlite`, then checks the configured folders in the background. Source files are read-only. The combined library keeps its saved playback position, queue, history, favorites, and playlists across restarts.
 
 Under **Deck Settings → Music Library**, **Quick Scan** and **Full Scan** read tags for new files and reuse indexed metadata when both file size and modification time match. The preview’s **Rescan** button runs a quick scan. If a scan finds missing files, **Keep** leaves them in the index and marks them in Get Info. **Remove** drops the missing entries from the index.
 The **Sync** control is reserved for a later update.

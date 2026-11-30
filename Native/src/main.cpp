@@ -1,3 +1,4 @@
+#include "config_directory.hpp"
 #include "studio.hpp"
 #include "mpris.hpp"
 #include "startup.hpp"
@@ -11,8 +12,10 @@
 #include <SDL3_image/SDL_image.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <future>
@@ -28,8 +31,10 @@
 #include <vector>
 
 #if defined(__APPLE__) || defined(__linux__)
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/utsname.h>
+#include <unistd.h>
 #endif
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
@@ -449,16 +454,6 @@ SDL_Keycode controllerKey(SDL_Gamepad* pad, Uint8 button)
     }
 }
 
-std::filesystem::path previewPreferences()
-{
-    const std::unique_ptr<char, decltype(&SDL_free)> directory(SDL_GetPrefPath("DeckDS", "DeckDS"), SDL_free);
-    if (!directory) {
-        SDL_Log("Cannot find the settings directory: %s", SDL_GetError());
-        return {};
-    }
-    return directory.get();
-}
-
 std::filesystem::path availableMusicPath(const std::filesystem::path& path)
 {
     std::error_code error;
@@ -593,7 +588,7 @@ void loadClockSettings(const std::filesystem::path& path, DeckUi& app)
     }
 }
 
-bool savePreviewSettings(const std::filesystem::path& path, std::string_view settings)
+bool saveConfigFile(const std::filesystem::path& path, std::string_view settings)
 {
     auto temporary = path;
     temporary += "." + std::to_string(SDL_rand_bits()) + ".tmp";
@@ -605,12 +600,39 @@ bool savePreviewSettings(const std::filesystem::path& path, std::string_view set
         std::filesystem::rename(temporary, path, error);
         if (!error)
             return true;
-        SDL_Log("Cannot replace preview settings: %s", error.message().c_str());
+        SDL_Log("Cannot replace %s: %s", path.string().c_str(), error.message().c_str());
     } else {
-        SDL_Log("Cannot write preview settings: %s", path.string().c_str());
+        SDL_Log("Cannot write settings: %s", path.string().c_str());
     }
     std::filesystem::remove(temporary, error);
     return false;
+}
+
+void syncConfigFile(const std::filesystem::path& path)
+{
+#if defined(__APPLE__) || defined(__linux__)
+    const auto sync = [](const std::filesystem::path& entry) {
+        const int fd = open(entry.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            if (errno != ENOENT)
+                SDL_Log("Cannot open %s for sync: %s", entry.c_str(), std::strerror(errno));
+            return false;
+        }
+        int result;
+        do {
+            result = fsync(fd);
+        } while (result != 0 && errno == EINTR);
+        if (result != 0)
+            SDL_Log("Cannot sync %s: %s", entry.c_str(), std::strerror(errno));
+        close(fd);
+        return result == 0;
+    };
+    // The directory entry must also reach disk after the atomic replacement.
+    if (sync(path))
+        sync(path.parent_path());
+#else
+    (void)path;
+#endif
 }
 
 WebConfigState::UrlSetting loadWebUrl(const std::filesystem::path& path, bool (*valid)(std::string_view))
@@ -633,7 +655,7 @@ void saveWebUrl(WebConfigState::UrlSetting& setting, const std::filesystem::path
     setting.error.clear();
     if (url == setting.url)
         return;
-    if (!path.empty() && savePreviewSettings(path, url))
+    if (!path.empty() && saveConfigFile(path, url))
         setting.url = url;
     else
         setting.error = error;
@@ -650,7 +672,7 @@ WebConfigState::LibraryConfig::Cache loadMediaCache(const std::filesystem::path&
         value.resize(input.gcount());
         if (!input.bad() && value == "tf2") {
             setting.path = "/mnt/ds/.deckds-cache";
-            savePreviewSettings(file, setting.path);
+            saveConfigFile(file, setting.path);
         } else if (!input.bad() && validLibraryCachePath(value)) {
             setting.path = std::move(value);
         }
@@ -819,20 +841,29 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     bootStatus(Step::Media, Status::Warning, "UNAVAILABLE");
 #endif
     WebWifiSetup webWifi;
-    const auto preferences = previewPreferences();
-    const auto cacheFile = preferences.empty() ? std::filesystem::path{} : preferences / "cache-storage";
-    const auto otaFile = preferences.empty() ? std::filesystem::path{} : preferences / "ota-url";
-    const auto syncFile = preferences.empty() ? std::filesystem::path{} : preferences / "library-sync-url";
+    std::filesystem::path preferences;
+    try {
+        preferences = deckdsConfigDirectory();
+        SDL_Log("DeckDS configuration: %s", preferences.string().c_str());
+    } catch (const std::exception& error) {
+        SDL_Log("Cannot open the DeckDS configuration: %s", error.what());
+        return 1;
+    }
+    const auto configFile = [&preferences](const char* name) {
+        return preferences / name;
+    };
+    const auto cacheFile = configFile("cache-storage");
+    const auto otaFile = configFile("ota-url");
+    const auto syncFile = configFile("library-sync-url");
     auto ota = loadWebUrl(otaFile, validOtaUrl);
     const auto previousSyncUrl = loadWebUrl(syncFile, validLibrarySyncUrl).url;
-    const auto previousFolderFile = preferences.empty() ? std::filesystem::path{} : preferences / "music-folder";
-    const auto database = preferences.empty() ? std::filesystem::path{} : preferences / "library.sqlite";
+    const auto database = configFile("library.sqlite");
     std::filesystem::path previousRoot;
-    if (!previousFolderFile.empty()) {
-        std::ifstream input(previousFolderFile, std::ios::binary);
+    if (std::ifstream input(configFile("music-folder"), std::ios::binary); input)
         previousRoot = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-    }
-    std::filesystem::path settingsPath;
+    const auto settingsPath = bluetoothDemo ? std::filesystem::path{} : configFile("settings.conf");
+    std::error_code settingsError;
+    const bool hadSettings = !settingsPath.empty() && std::filesystem::exists(settingsPath, settingsError);
     MusicIdAliases aliases;
     WebConfigState::LibraryConfig libraryConfig;
     libraryConfig.cache = loadMediaCache(cacheFile, preferences);
@@ -843,26 +874,31 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         app.musicFolderSelected = !libraryConfig.folders.empty();
         app.enabledMusicFolders = std::ranges::any_of(libraryConfig.folders, &MusicFolder::enabled);
         musicPath = app.musicFolderSelected ? libraryConfig.folders.front().root : "";
-        if (app.musicFolderSelected)
-            settingsPath = preferences / "preview-libraries.conf";
     };
-    const auto previewState = [&] {
+    const auto settingsSnapshot = [&] {
         std::ostringstream settings;
-        app.savePreview(settings);
+        app.saveSettings(settings);
         return std::move(settings).str();
     };
+    const auto readSettings = [&](const std::filesystem::path& path) {
+        std::ifstream settings(path);
+        return app.loadSettings(settings, aliases);
+    };
     const auto loadSettings = [&] {
-        if (settingsPath.empty())
-            return false;
-        std::ifstream settings(settingsPath);
-        if (!settings && !libraryConfig.folders.empty()) {
+        if (hadSettings)
+            return readSettings(settingsPath);
+        const auto combinedSettings = configFile("preview-libraries.conf");
+        if (app.musicFolderSelected) {
+            if (readSettings(combinedSettings))
+                return true;
             const auto& origin = libraryConfig.folders.front().originalRoot;
-            settings.open(preferences / ("preview-music-" + mediaKey(origin) + ".conf"));
+            if (readSettings(preferences / ("preview-music-" + mediaKey(origin) + ".conf")))
+                return true;
         }
-        const bool loaded = app.loadPreview(settings, aliases);
-        if (!loaded && !app.musicFolderSelected)
-            loadClockSettings(settingsPath.parent_path() / "clock.conf", app);
-        return loaded;
+        if (readSettings(configFile("preview.conf")) || (!app.musicFolderSelected && readSettings(combinedSettings)))
+            return true;
+        loadClockSettings(configFile("clock.conf"), app);
+        return false;
     };
     MediaScanProgress scanProgress, rekeyProgress;
     std::future<MediaLibrary> musicScan;
@@ -900,13 +936,15 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         });
         return true;
     };
+    bool initializedNamespaces = false;
+    bool catalogLoaded = false;
     if (libraryConfig.supported) {
         Step libraryStep = Step::Folders;
         bootStatus(libraryStep, Status::Checking);
         presentBoot();
         try {
             auto explicitRoot = musicPath;
-            const bool initializedNamespaces = initializeMusicIndex(database, previousRoot, previousSyncUrl);
+            initializedNamespaces = initializeMusicIndex(database, previousRoot, previousSyncUrl);
             if (!explicitRoot.empty())
                 addMusicFolder(database, explicitRoot, {}, previousSyncUrl);
             setFolders(musicFolders(database));
@@ -922,13 +960,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 auto catalog = loadMusicIndex(database);
                 app.useMediaLibrary(std::move(catalog));
                 bootStatus(libraryStep, Status::Ok, std::to_string(app.player.activeLibrarySize()) + " TRACKS");
-                libraryStep = Step::Playback;
                 aliases = musicIdAliases(database);
-                const bool loaded = loadSettings();
-                bootStatus(libraryStep, loaded ? Status::Ok : Status::Warning, loaded ? "" : "NO SAVED STATE");
-                if (loaded && initializedNamespaces && !savePreviewSettings(settingsPath, previewState()))
-                    libraryConfig.error = "Library namespaces initialized. DeckDS could not save the playback settings.";
-                startMusicScan();
+                catalogLoaded = true;
             }
         } catch (const std::exception& error) {
             bootStatus(libraryStep, Status::Failed);
@@ -937,19 +970,25 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             SDL_Log("Unable to open the music library: %s", error.what());
         }
     }
-    if (!app.musicFolderSelected && !bluetoothDemo && !preferences.empty()) {
-        settingsPath = preferences / "preview.conf";
+    if (bluetoothDemo) {
+        app.useBluetoothFixture();
+    } else {
         const bool loaded = loadSettings();
         bootStatus(Step::Playback, loaded ? Status::Ok : Status::Warning, loaded ? "" : "NO SAVED STATE");
+        if (catalogLoaded)
+            startMusicScan();
     }
-    if (bluetoothDemo)
-        app.useBluetoothFixture();
-    auto savedSettings = previewState();
+    auto savedSettings = settingsSnapshot();
+    bool settingsNeedWrite = !hadSettings || (initializedNamespaces && catalogLoaded);
     const auto saveChangedSettings = [&] {
-        auto current = previewState();
-        if (current != savedSettings && savePreviewSettings(settingsPath, current))
+        auto current = settingsSnapshot();
+        if ((settingsNeedWrite || current != savedSettings) && saveConfigFile(settingsPath, current)) {
             savedSettings = std::move(current);
+            settingsNeedWrite = false;
+        }
     };
+    if (!settingsPath.empty() && settingsNeedWrite)
+        saveChangedSettings();
     const auto canManageLibrary = [&] {
         return libraryConfig.supported && !musicScan.valid() && !missingCleanup.valid() && !libraryJob.valid() &&
                !app.musicRemovalPending();
@@ -993,7 +1032,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             auto relocation = type == Type::LibraryApply ? std::move(relocationPreview) : std::nullopt;
             clearLibraryPreview();
             app.player.playing = false;
-            const auto snapshot = previewState();
+            const auto snapshot = settingsSnapshot();
             if (rekey) {
                 rekeyProgress.checked.store(0, std::memory_order_relaxed);
                 rekeyProgress.total.store(0, std::memory_order_relaxed);
@@ -1001,7 +1040,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             libraryJob = startMusicJob([database, backup, snapshot, relocation = std::move(relocation),
                                         deleting, target, &rekeyProgress](std::stop_token stop) {
                 std::filesystem::create_directories(backup);
-                if (!savePreviewSettings(backup / "playback.conf", snapshot))
+                if (!saveConfigFile(backup / "playback.conf", snapshot))
                     throw std::runtime_error("DeckDS could not back up playback settings.");
                 if (relocation)
                     relocateMusicLibrary(database, *relocation, backup / "library.sqlite", stop);
@@ -1160,7 +1199,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     Window* const carPlayWindow = nibosShortcuts || carPlayPreview ? windows.back().get() : nullptr;
     const auto carPlayVisible = [carPlayWindow] { return carPlayWindow && carPlayWindow->showingCarPlay; };
     const Uint32 carPlayFrameEvent = carPlayWindow ? SDL_RegisterEvents(1) : 0;
-    const auto carAudioFile = preferences.empty() ? std::filesystem::path{} : preferences / "car-audio.conf";
+    const auto carAudioFile = configFile("car-audio.conf");
     bool carVolumesLoaded = false;
     const auto configureCarAudio = [&] {
         if (nibosShortcuts && carPlayWindow->carPlay)
@@ -1190,14 +1229,14 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     };
     const auto saveCarAudio = [&] {
         if (carAudioFile.empty())
-            return;
+            return false;
         std::ostringstream settings;
         settings << (app.carPlaySpeaker ? "speaker" : "system") << '\n'
                  << (app.carPlayAudioEnabled ? "audio-on" : "audio-off") << '\n';
         for (const int volume : app.carPlayVolume)
             settings << volume << ' ';
         settings << '\n';
-        savePreviewSettings(carAudioFile, settings.str());
+        return saveConfigFile(carAudioFile, settings.str());
     };
     std::string carPlayModeHelper;
     std::future<CarPlayModeResult> carPlayModeTask;
@@ -1238,6 +1277,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     bool switchPressed = false;
 #endif
     while (running) {
+        bool settingsInput = false;
         SDL_Event event;
 #ifdef DECKDS_CARPLAY
         if (carPlayWindow && carPlayWindow->carPlay) {
@@ -1296,6 +1336,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 break;
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP: {
+                settingsInput |= !event.key.repeat;
                 const bool down = event.type == SDL_EVENT_KEY_DOWN;
                 auto key = event.key.key;
                 const bool physicalBack = nibosShortcuts && (key == SDLK_AC_BACK || key == SDLK_SLEEP);
@@ -1359,6 +1400,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 break;
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
             case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+                settingsInput = true;
                 const auto found = gamepads.find(event.gbutton.which);
                 SDL_Gamepad* pad = found != gamepads.end() ? found->second : nullptr;
                 const auto* button = SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(event.gbutton.button));
@@ -1421,6 +1463,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_BUTTON_UP:
+                settingsInput = true;
                 if (auto* view = findWindow(event.button.windowID); view && view->kind != Window::Pane::Upper) {
                     const float x = event.button.x, y = event.button.y;
                     const bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
@@ -1497,9 +1540,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 savedCarAudio = carAudio;
                 carAudioSaveDue = SDL_GetTicksNS() + 350'000'000ULL;
             }
-            if (carAudioSaveDue && SDL_GetTicksNS() >= carAudioSaveDue) {
-                saveCarAudio();
-                carAudioSaveDue = 0;
+            if (carAudioSaveDue && (settingsInput || SDL_GetTicksNS() >= carAudioSaveDue)) {
+                carAudioSaveDue = saveCarAudio() ? 0 : SDL_GetTicksNS() + 350'000'000ULL;
             }
         }
         if (carPlayVisible()) {
@@ -1564,10 +1606,12 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                     break;
                 case Type::Setting:
                     app.setWebSetting(command.setting, command.value, command.theme);
+                    settingsInput = true;
                     break;
                 case Type::Playback:
                     if (!libraryJob.valid())
                         app.applyWebPlayback(command.playback);
+                    settingsInput = true;
                     nextWebPublish = 0;
                     break;
                 case Type::OtaUrl:
@@ -1579,7 +1623,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                     ++cache.revision;
                     cache.error.clear();
                     if (command.target != cache.path) {
-                        if (!cacheFile.empty() && savePreviewSettings(cacheFile, command.target)) {
+                        if (!cacheFile.empty() && saveConfigFile(cacheFile, command.target)) {
                             cache.path = std::move(command.target);
                             applyMediaCachePath(cache);
                         } else {
@@ -1718,15 +1762,15 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                     libraryConfig.preview = std::move(preview);
                 }
                 if (result.catalog) {
-                    const auto before = previewState();
+                    const auto before = settingsSnapshot();
                     aliases = std::move(result.aliases);
                     app.useMediaLibrary(std::move(*result.catalog));
                     std::istringstream snapshot(before);
-                    app.loadPreview(snapshot, aliases);
-                    if (!savePreviewSettings(settingsPath, previewState()))
+                    app.loadSettings(snapshot, aliases);
+                    settingsNeedWrite = true;
+                    saveChangedSettings();
+                    if (settingsNeedWrite)
                         libraryConfig.error = "Library updated. DeckDS could not save the playback settings.";
-                    else
-                        savedSettings = previewState();
                 } else if (firstLibrary) {
                     app.player.setMediaLibrary({});
                 }
@@ -1773,11 +1817,21 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         }
         app.update(dt);
         mpris.update(!libraryJob.valid());
-        if (!settingsPath.empty() && now >= nextSettingsSave) {
+        const bool settingsClosed = app.takeSettingsSyncRequest();
+        if (!settingsPath.empty() && (settingsClosed || settingsInput || now >= nextSettingsSave)) {
             saveChangedSettings();
+            if (settingsClosed)
+                syncConfigFile(settingsPath);
             nextSettingsSave = now + saveInterval;
         }
-        if (web.running() && now >= nextWebPublish) {
+#ifdef DECKDS_CARPLAY
+        if (settingsClosed && carPlayWindow) {
+            if (carAudioSaveDue && saveCarAudio())
+                carAudioSaveDue = 0;
+            syncConfigFile(carAudioFile);
+        }
+#endif
+        if (web.running() && (settingsClosed || now >= nextWebPublish)) {
             web.publish(webState());
             nextWebPublish = now + 150'000'000ULL;
         }

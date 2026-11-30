@@ -7,7 +7,8 @@
 #include <unordered_map>
 
 namespace {
-constexpr std::string_view previewVersion = "deckds-preview-1";
+constexpr std::string_view settingsVersion = "deckds-settings-1";
+constexpr std::string_view legacySettingsVersion = "deckds-preview-1";
 
 template <class T>
 void readRange(std::istream& input, T& field, int min, int max)
@@ -18,10 +19,10 @@ void readRange(std::istream& input, T& field, int min, int max)
 }
 }
 
-bool DeckUi::loadPreview(std::istream& settings, const MusicIdAliases& aliases)
+bool DeckUi::loadSettings(std::istream& settings, const MusicIdAliases& aliases)
 {
     std::string key;
-    if (!std::getline(settings, key) || key != previewVersion)
+    if (!std::getline(settings, key) || (key != settingsVersion && key != legacySettingsVersion))
         return false;
 
     std::unordered_map<std::string_view, int> trackIndices;
@@ -126,9 +127,9 @@ bool DeckUi::loadPreview(std::istream& settings, const MusicIdAliases& aliases)
     return true;
 }
 
-void DeckUi::savePreview(std::ostream& settings) const
+void DeckUi::saveSettings(std::ostream& settings) const
 {
-    settings << previewVersion << '\n'
+    settings << settingsVersion << '\n'
              << "display " << static_cast<int>(theme) << ' ' << static_cast<int>(scaleMode) << ' '
              << brightness << ' ' << stage;
     for (const int accent : themeAccents)

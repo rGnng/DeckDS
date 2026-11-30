@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <stdexcept>
 
 #if defined(DECKDS_FFMPEG)
 #include "music_identity.hpp"
@@ -16,7 +17,6 @@
 #include <iterator>
 #include <mutex>
 #include <sqlite3.h>
-#include <stdexcept>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -672,6 +672,12 @@ MediaLibrary loadMusicIndex(const std::filesystem::path& database)
     return catalog;
 }
 
+void backupMusicIndex(const std::filesystem::path& database, const std::filesystem::path& destination)
+{
+    MusicIndex index(database, SQLITE_OPEN_READONLY);
+    index.backup(destination);
+}
+
 MusicIdAliases musicIdAliases(const std::filesystem::path& database)
 {
     MusicIndex index(database, SQLITE_OPEN_READONLY);
@@ -1324,6 +1330,16 @@ bool mediaSupported() { return false; }
 bool initializeMusicIndex(const std::filesystem::path&, const std::filesystem::path&, std::string_view) { return false; }
 std::vector<MusicFolder> musicFolders(const std::filesystem::path&) { return {}; }
 MediaLibrary loadMusicIndex(const std::filesystem::path&) { return {}; }
+void backupMusicIndex(const std::filesystem::path& database, const std::filesystem::path& destination)
+{
+    auto wal = database;
+    wal += "-wal";
+    auto journal = database;
+    journal += "-journal";
+    if (std::filesystem::exists(wal) || std::filesystem::exists(journal))
+        throw std::runtime_error("A build with SQLite support is required to migrate the music library journal");
+    std::filesystem::copy_file(database, destination);
+}
 MusicIdAliases musicIdAliases(const std::filesystem::path&) { return {}; }
 void addMusicFolder(const std::filesystem::path&, const std::filesystem::path&, std::string_view, std::string_view, std::string_view) {}
 void renameMusicFolder(const std::filesystem::path&, std::string_view, std::string_view, std::optional<std::string_view>) {}
