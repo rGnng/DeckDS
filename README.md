@@ -46,6 +46,74 @@ Queue shows Played and Up Next with the current song between them. Opening Queue
 
 Run with `--dump-views <dir>` to save PNGs of the empty Deck, library, and settings views.
 
+### Bluetooth AAC on nibOS
+
+**Known issue on PipeWire 1.6.12.** Bluetooth AAC stuttered during playback on the tested AirPods. Switching their playback profile to SBC cleared the stutter. The cause is unconfirmed. Use SBC for regular playback until the AAC issue is resolved.
+
+nibOS ships without PipeWire’s Bluetooth AAC plugin. These manual steps enable AAC for testing with compatible headphones. [nibOS Bluetooth AAC notes](https://github.com/abradburne/nibos/blob/main/rootfs/no-fdk-aac/README.md)
+
+1. Check that the installed and repository versions of `pipewire-audio` match. If they differ, update nibOS first and check again.
+
+   ```sh
+   pacman -Q pipewire-audio
+   pacman -Si pipewire-audio
+   ```
+
+2. Edit `/etc/pacman.conf` as root and remove this line so pacman can install the AAC plugin.
+
+   ```ini
+   NoExtract = usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-aac.so
+   ```
+
+3. Install `libfdk-aac` and reinstall the matching `pipewire-audio` package. Confirm removal of `nibos-no-fdk-aac` when prompted.
+
+   ```sh
+   sudo pacman -S libfdk-aac pipewire-audio
+   ```
+
+4. Restart WirePlumber as the user running DeckDS.
+
+   ```sh
+   systemctl --user restart wireplumber
+   ```
+
+5. Disconnect and reconnect the headphones. Check for `AAC` beside the device name in DeckDS Audio Output or verify the active codec on the command line.
+
+   ```sh
+   pactl list sinks | grep -F 'api.bluez5.codec = "aac"'
+   ```
+
+If AAC stutters, run `pactl list cards` and find the Bluetooth card name and the profile labeled `codec SBC`. Select that profile with `pactl set-card-profile` followed by the card name and profile name. With AAC installed, the SBC profile is usually named `a2dp-sink-sbc`.
+
+### TF2 microSD workaround on nibOS
+
+On the RG DS Plus, `mmc1: tuning execution failed: -5` and `All phases bad!` at 150 MHz indicate that TF2 failed to initialize the card in SDR104 mode. Switching TF2 to 50 MHz SD High Speed allowed the tested 256 GB card to mount at `/mnt/ds`.
+
+Place [tf2-high-speed.py](Native/tools/nibos/tf2-high-speed.py) beside the nibOS [launch.sh](Native/tools/nibos/launch.sh). Leave the card inserted across reboots. The launcher retries an uninitialized TF2 card at 50 MHz, and the DeckDS splash shows **SD Card** status while waiting for nibOS to mount it at `/mnt/ds`. DeckDS continues after a short timeout if the card or mount is unavailable.
+
+To apply the workaround manually, follow these steps after each reboot.
+
+1. With the handheld running, use `sudo umount /mnt/ds` if the card is mounted. Remove the TF2 card and leave the TF1 boot card inserted.
+
+2. Run this on the handheld. It checks that `mmc1` is the TF2 controller and clears only the SDR104 capability. [Linux MMC capability definitions](https://github.com/torvalds/linux/blob/master/include/linux/mmc/host.h)
+
+   ```sh
+   (
+     set -eu
+     test "$(basename "$(readlink -f /sys/class/mmc_host/mmc1/device)")" = fe2c0000.mmc
+     test ! -b /dev/mmcblk1
+     caps=$(sudo cat /sys/kernel/debug/mmc1/caps)
+     printf '0x%08x\n' "$((caps & ~(1 << 19)))" | sudo tee /sys/kernel/debug/mmc1/caps
+   )
+   ```
+
+3. Reinsert the TF2 card. Check that the actual clock is `50000000 Hz` and that nibOS mounted the card at `/mnt/ds`.
+
+   ```sh
+   sudo cat /sys/kernel/debug/mmc1/ios
+   findmnt /mnt/ds
+   ```
+
 ### Local music library
 
 Install FFmpeg and SQLite development libraries and pkg-config, then configure and rebuild. On macOS, use `brew install ffmpeg pkgconf` and the SQLite library from the macOS SDK. On Debian or Ubuntu, install `pkg-config libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libsqlite3-dev libicu-dev`.

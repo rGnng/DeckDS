@@ -8,7 +8,7 @@
 
 class StartupScreen {
 public:
-    enum class Step { Display, Audio, Folders, Library, Playback, Bluetooth, Web, Network, Gamepad, Media, Count };
+    enum class Step { Display, Audio, Folders, Library, Playback, Bluetooth, Web, Network, Gamepad, Media, SdCard, Count };
     enum class Status { Pending, Checking, Ok, Warning, Failed };
 
     void set(Step step, Status status, std::string text = {});

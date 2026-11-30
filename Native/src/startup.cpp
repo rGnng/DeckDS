@@ -32,7 +32,7 @@ constexpr std::array<SDL_Color, 5> statusColors{{
 constexpr std::string_view statusLabels[]{"---", "CHECKING", "OK", "WARN", "FAIL"};
 constexpr std::string_view stepLabels[]{
     "DISPLAY", "AUDIO INIT", "MUSIC FOLDERS", "LIBRARY INDEX", "PLAYBACK STATE",
-    "BLUETOOTH", "WEB CONFIG", "NETWORK", "GAMEPAD", "MEDIA CONTROLS"
+    "BLUETOOTH", "WEB CONFIG", "NETWORK", "GAMEPAD", "MEDIA CONTROLS", "SD CARD"
 };
 static_assert(std::size(stepLabels) == static_cast<size_t>(StartupScreen::Step::Count));
 }
@@ -89,6 +89,8 @@ bool StartupScreen::present(SDL_Renderer* renderer)
     label(88, 62, startupTitle, white);
     label(114, 92, "DECKDS STARTUP", yellow);
     for (size_t i = 0; i < rows.size(); ++i) {
+        if (i == static_cast<size_t>(Step::SdCard) && rows[i].status == Status::Pending)
+            continue;
         const int y = 130 + 32 * static_cast<int>(i);
         const auto status = static_cast<size_t>(rows[i].status);
         label(114, y, stepLabels[i], white);

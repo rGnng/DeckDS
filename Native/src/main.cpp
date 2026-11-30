@@ -674,7 +674,8 @@ struct LibraryConfigResult {
 };
 
 int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
-        std::filesystem::path musicPath, bool showStartup, [[maybe_unused]] bool carPlayPreview)
+        std::filesystem::path musicPath, bool showStartup, [[maybe_unused]] bool carPlayPreview,
+        const std::string& startupCardStatus)
 {
     const char* base = SDL_GetBasePath();
     if (!base) {
@@ -737,11 +738,28 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     const auto presentBoot = [&] {
         return startup && windows.front()->presentStartup(*startup);
     };
+    const auto updateCardStatus = [&] {
+        std::ifstream input(startupCardStatus);
+        std::string result;
+        if (!(input >> result))
+            return false;
+        if (result == "mounted")
+            bootStatus(Step::SdCard, Status::Ok, "MOUNTED");
+        else if (result == "absent")
+            bootStatus(Step::SdCard, Status::Warning, "NO CARD");
+        else
+            bootStatus(Step::SdCard, Status::Warning, "UNAVAILABLE");
+        SDL_Log("Startup SD card: %s", result.c_str());
+        return true;
+    };
     if (showStartup) {
         if (kiosk)
             SDL_HideCursor();
         // Paint as soon as the upper output is acquired, before setting up the other pane.
         startup.emplace();
+        const bool cardPending = !startupCardStatus.empty() && !updateCardStatus();
+        if (cardPending)
+            bootStatus(Step::SdCard, Status::Checking, "MOUNTING");
         if (!openWindows())
             return 1;
         const bool upperReady = startup->frames() != 0;
@@ -762,6 +780,29 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             return 1;
         }
         bootStatus(Step::Audio, Status::Ok);
+        if (cardPending) {
+            const Uint64 deadline = SDL_GetTicks() + 12'000;
+            while (!updateCardStatus()) {
+                if (SDL_GetTicks() >= deadline) {
+                    bootStatus(Step::SdCard, Status::Warning, "TIMED OUT");
+                    SDL_Log("Startup SD card: timed out");
+                    break;
+                }
+                presentBoot();
+                SDL_Event event;
+                if (SDL_WaitEventTimeout(&event, 16) &&
+                    (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED))
+                    return 0;
+            }
+            presentBoot();
+        }
+    }
+    if (!startupCardStatus.empty() && !musicPath.empty()) {
+        musicPath = availableMusicPath(musicPath);
+        if (musicPath.empty()) {
+            std::cerr << "Music path must be a readable directory.\n";
+            return 2;
+        }
     }
     DeckUi app;
     std::error_code boardError;
@@ -1910,7 +1951,7 @@ int main(int argc, char** argv)
         else if (arg == "--bluetooth-demo") bluetoothDemo = true;
         else if (arg == "--web-config") continue; // Earlier previews required this flag.
         else if (arg == "--music-path" && i + 1 < argc) {
-            musicPath = availableMusicPath(argv[++i]);
+            musicPath = argv[++i];
             if (musicPath.empty()) {
                 std::cerr << "Music path must be a readable directory.\n";
                 return 2;
@@ -1921,6 +1962,14 @@ int main(int argc, char** argv)
             std::cout << "Usage: DeckDS [--panels | --kiosk | --dump-views <dir>] [--swap-displays] [--startup-screen] "
                          "[--carplay] [--bluetooth-demo | --music-path <dir>]\n";
             return arg == "--help" ? 0 : 2;
+        }
+    }
+    const auto startupCardStatus = showStartup ? textOrEmpty(std::getenv("DECKDS_STARTUP_SD_CARD")) : std::string{};
+    if (!musicPath.empty() && startupCardStatus.empty()) {
+        musicPath = availableMusicPath(musicPath);
+        if (musicPath.empty()) {
+            std::cerr << "Music path must be a readable directory.\n";
+            return 2;
         }
     }
     if (carPlayPreview) {
@@ -1957,7 +2006,8 @@ int main(int argc, char** argv)
         SDL_Quit();
         return 1;
     }
-    const int result = dumpDir.empty() ? run(separate, kiosk, swapDisplays, bluetoothDemo, musicPath, showStartup, carPlayPreview)
+    const int result = dumpDir.empty() ? run(separate, kiosk, swapDisplays, bluetoothDemo, musicPath, showStartup,
+                                            carPlayPreview, startupCardStatus)
                                        : dumpViews(dumpDir, bluetoothDemo);
     TTF_Quit();
     SDL_Quit();
