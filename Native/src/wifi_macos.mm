@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <utility>
 
+bool wifiRadioSupported() { return false; }
+std::optional<bool> setWifiRadioEnabled(bool) { return std::nullopt; }
+
 bool isWifiConnected()
 {
     @autoreleasepool {

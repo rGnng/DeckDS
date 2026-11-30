@@ -15,6 +15,7 @@ enum class PreviewScale { Fit, Integer, Studio, PixelOne, PixelTwo, Count };
 class DeckUi {
 public:
     enum class Tab { Deck, Albums, Artists, Playlists, Songs, Queue };
+    enum class WifiRadioState { Unavailable, Updating, Off, On, Failed };
     struct MusicScan {
         MusicScanMode mode;
         size_t checked = 0, total = 0;
@@ -29,6 +30,7 @@ public:
     int batteryPercent = 100;
     bool batteryCharging = false;
     bool wifiConnected = false;
+    WifiRadioState wifiRadio = WifiRadioState::Unavailable;
     bool carPlayConnected = false;
     bool carPlayAvailable = false;
     bool carPlayEnabled = false;
@@ -56,6 +58,7 @@ public:
     bool textInput() const;
     bool displaysOff() const;
     bool bluetoothConnected() const { return !bluetooth.connectedDevice().empty(); }
+    std::optional<bool> desiredWifiEnabled() const;
     std::string_view sleepMessage() const;
     float backlight() const;
     void enableHardwareBacklight() { screenBacklight.enable(); }
@@ -99,6 +102,8 @@ public:
     void configureSnapshot(int preset);
 
 private:
+    enum class WifiMode { Off, OffWithBluetooth, On };
+    WifiMode wifiMode = WifiMode::On;
     enum class Action {
         None, Tab, Settings, Context, Scrub, Previous, Play, Next, Star, Volume, Mute, Output,
         Stage, Shuffle, Repeat, Album, ClearSearch, Search, Grid, Order, NewPlaylist, CreatePlaylist,

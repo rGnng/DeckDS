@@ -1,9 +1,81 @@
 #include "wifi.hpp"
 
 #if defined(__linux__)
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
+#include <fcntl.h>
+#include <linux/rfkill.h>
+#include <unistd.h>
+
+namespace {
+constexpr char rfkillDevice[] = "/dev/rfkill";
+
+struct WifiRadios {
+    bool softBlocked = false;
+    bool softUnblocked = false;
+    bool powered = false;
+};
+
+std::optional<WifiRadios> readWifiRadios()
+{
+    const int fd = open(rfkillDevice, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return std::nullopt;
+    WifiRadios radios;
+    rfkill_event event{};
+    ssize_t bytes = 0;
+    do {
+        bytes = read(fd, &event, sizeof(event));
+        if (bytes == sizeof(event) && event.type == RFKILL_TYPE_WLAN) {
+            radios.softBlocked |= event.soft != 0;
+            radios.softUnblocked |= event.soft == 0;
+            radios.powered |= event.soft == 0 && event.hard == 0;
+        }
+    } while (bytes == sizeof(event) || (bytes < 0 && errno == EINTR));
+    close(fd);
+    return radios.softBlocked || radios.softUnblocked ? std::optional(radios) : std::nullopt;
+}
+}
 #endif
+
+bool wifiRadioSupported()
+{
+#if defined(__linux__)
+    return access(rfkillDevice, W_OK) == 0 && readWifiRadios().has_value();
+#else
+    return false;
+#endif
+}
+
+std::optional<bool> setWifiRadioEnabled(bool enabled)
+{
+#if defined(__linux__)
+    auto radios = readWifiRadios();
+    if (!radios)
+        return std::nullopt;
+    if (enabled ? radios->softBlocked : radios->softUnblocked) {
+        const int fd = open(rfkillDevice, O_WRONLY | O_CLOEXEC);
+        if (fd < 0)
+            return std::nullopt;
+        const rfkill_event event{0, RFKILL_TYPE_WLAN, RFKILL_OP_CHANGE_ALL, static_cast<__u8>(!enabled), 0};
+        ssize_t bytes;
+        do {
+            bytes = write(fd, &event, sizeof(event));
+        } while (bytes < 0 && errno == EINTR);
+        close(fd);
+        if (bytes != sizeof(event))
+            return std::nullopt;
+        radios = readWifiRadios();
+        if (!radios || (enabled ? radios->softBlocked : radios->softUnblocked))
+            return std::nullopt;
+    }
+    return radios->powered;
+#else
+    (void)enabled;
+    return std::nullopt;
+#endif
+}
 
 bool isWifiConnected()
 {

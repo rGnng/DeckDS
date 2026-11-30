@@ -33,6 +33,7 @@ public:
     State state() const { return status; }
     bool simulated() const { return demo; }
     bool supported() const;
+    bool refreshingPaired() const { return status == State::Idle && operation; }
     bool busy() const { return status == State::Pairing || status == State::Disconnecting || status == State::Unpairing; }
     const std::vector<Device>& devices() const { return found; }
     State stateFor(const Device& device) const { return device.id == pending.id ? status : State::Idle; }

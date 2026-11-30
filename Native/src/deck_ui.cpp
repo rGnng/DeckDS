@@ -42,6 +42,7 @@ enum SettingsRow {
     BrightnessRow,
     VisualThemeRow,
     AccentRow,
+    WifiRow,
     TimeFormatRow,
 #if DECKDS_ENABLE_SET_CLOCK
     SetClockRow,
@@ -90,6 +91,21 @@ constexpr float stickDeadZone = .25f;
 constexpr int firstBluetoothRow = 1;
 constexpr int audioHeaderSelection = -1;
 constexpr int quickScanOption = 70, fullScanOption = 71, reviewMissingOption = 72;
+constexpr int firstWifiOption = 40;
+constexpr std::array wifiLabels{"Off", "Off when BT connected", "On"};
+
+std::string_view wifiRadioLabel(DeckUi::WifiRadioState state)
+{
+    using State = DeckUi::WifiRadioState;
+    switch (state) {
+    case State::Unavailable: return "Unavailable";
+    case State::Updating: return "Switching…";
+    case State::Off: return "Radio off";
+    case State::On: return "Radio on";
+    case State::Failed: return "Switch failed";
+    }
+    return {};
+}
 
 float scrollRailFraction(Rect rail, float y)
 {
@@ -191,6 +207,17 @@ float expApproach(float current, float target, float dt, float duration)
 
 bool DeckUi::textInput() const { return input != Input::None; }
 bool DeckUi::displaysOff() const { return lid || screenOff || poweredOff; }
+
+std::optional<bool> DeckUi::desiredWifiEnabled() const
+{
+    if (wifiMode != WifiMode::OffWithBluetooth)
+        return wifiMode == WifiMode::On;
+    if (bluetoothConnected() || usingBluetoothOutput)
+        return false;
+    if (bluetooth.refreshingPaired())
+        return std::nullopt;
+    return true;
+}
 float DeckUi::backlight() const { return displaysOff() ? 0.f : .28f + .72f * brightnessLevels[brightness] / 100; }
 
 int DeckUi::brightnessStep() const
@@ -2154,6 +2181,15 @@ void DeckUi::overlay(Draw& d)
             segment({38.f + i * 220.f, cy + 54, 210, 64}, 10 + i,
                     presets[i].name, curAcc == i, presets[i].swatch);
 
+        cy = sy + settingsRowOffset(WifiRow);
+        card({16, cy, 916, settingsRowHeight}, "WI-FI", WifiRow, wifiRadioLabel(wifiRadio));
+        const bool canSwitchWifi = wifiRadio != WifiRadioState::Unavailable;
+        constexpr std::array<float, 3> wifiLeft{38.f, 252.f, 706.f};
+        constexpr std::array<float, 3> wifiWidth{204.f, 444.f, 204.f};
+        for (int i = 0; i < static_cast<int>(wifiLabels.size()); ++i)
+            segment({wifiLeft[i], cy + 54, wifiWidth[i], 64}, firstWifiOption + i,
+                    wifiLabels[i], static_cast<int>(wifiMode) == i, std::nullopt, false, canSwitchWifi);
+
         cy = sy + settingsRowOffset(TimeFormatRow);
         card({16, cy, 916, settingsRowHeight}, "TIME FORMAT", TimeFormatRow);
         segment({38, cy + 54, 430, 64}, 50, "12-Hour (12h)", !clock24h);
@@ -3398,6 +3434,15 @@ void DeckUi::activate(Action action, int data)
                 player.sfxVolume = data - 20;
             } else if (data == 30 || data == 31) {
                 player.sfxSpeaker = (data == 31);
+            } else if (data >= firstWifiOption && data < firstWifiOption + static_cast<int>(wifiLabels.size())) {
+                if (wifiRadio != WifiRadioState::Unavailable) {
+                    const auto next = static_cast<WifiMode>(data - firstWifiOption);
+                    if (next != wifiMode || wifiRadio == WifiRadioState::Failed) {
+                        wifiMode = next;
+                        wifiRadio = WifiRadioState::Updating;
+                        settingsSyncRequested = true;
+                    }
+                }
             } else if (data == 50 || data == 51) {
                 clock24h = (data == 51);
             } else if (data == quickScanOption || data == fullScanOption) {
@@ -4044,6 +4089,11 @@ void DeckUi::sheetKey(SDL_Keycode value)
             } else if (sheetSelection == AccentRow) {
                 const int cur = currentAccent();
                 activate(Action::Option, 10 + (cur + delta + 4) % 4);
+            } else if (sheetSelection == WifiRow && wifiRadio != WifiRadioState::Unavailable) {
+                const int current = static_cast<int>(wifiMode);
+                const int count = static_cast<int>(wifiLabels.size());
+                const int next = confirm(value) ? (current + 1) % count : std::clamp(current + delta, 0, count - 1);
+                activate(Action::Option, firstWifiOption + next);
             } else if (sheetSelection == SfxRow) {
                 activate(Action::Option, confirm(value) ? (player.sfx ? 6 : 5) : (delta < 0 ? 5 : 6));
             } else if (sheetSelection == SfxVolumeRow) {

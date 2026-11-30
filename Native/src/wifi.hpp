@@ -25,6 +25,8 @@ struct WifiConnection {
 };
 
 bool isWifiConnected();
+bool wifiRadioSupported();
+std::optional<bool> setWifiRadioEnabled(bool enabled);
 bool wifiSetupSupported();
 std::optional<WifiConnection> activeWifi();
 WifiResult scanWifi();

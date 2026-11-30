@@ -48,6 +48,17 @@ Queue shows Played and Up Next with the current song between them. Opening Queue
 
 Run with `--dump-views <dir>` to save PNGs of the empty Deck, library, and settings views.
 
+### Disable Wi-Fi roaming scans on nibOS
+
+To permanently disable automatic roaming scans on the handheld, run `sudoedit /etc/iwd/main.conf` and add the following. If the file already has a `[Scan]` section, add the setting there.
+
+```ini
+[Scan]
+DisableRoamingScan=true
+```
+
+Apply it with `sudo systemctl restart iwd`. This briefly drops Wi-Fi, including any SSH session using Wi-Fi. The setting applies across reboots and can make the handheld hold on to a weak access point as you move. Manual scans are still available. To restore automatic roaming scans, remove the setting and restart iwd again. [iwd configuration reference](https://kernel.googlesource.com/pub/scm/network/wireless/iwd/+/master/src/iwd.config.rst#423)
+
 ### Bluetooth AAC on nibOS
 
 **Known issue on PipeWire 1.6.12.** Bluetooth AAC stuttered during playback on the tested AirPods. Switching their playback profile to SBC cleared the stutter. The cause is unconfirmed. Use SBC for regular playback until the AAC issue is resolved.

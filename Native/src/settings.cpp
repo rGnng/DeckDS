@@ -64,6 +64,8 @@ bool DeckUi::loadSettings(std::istream& settings, const MusicIdAliases& aliases)
             readRange(input, pocket, 0, 1);
             readRange(input, clock24h, 0, 1);
             readRange(input, clockOffsetMinutes, 0, 24 * 60 - 1);
+        } else if (key == "wifi") {
+            readRange(input, wifiMode, static_cast<int>(WifiMode::Off), static_cast<int>(WifiMode::On));
         } else if (key == "library") {
             readRange(input, savedTab, 0, static_cast<int>(Tab::Queue));
             readRange(input, albumsInGrid, 0, 1);
@@ -135,6 +137,7 @@ void DeckUi::saveSettings(std::ostream& settings) const
     for (const int accent : themeAccents)
         settings << ' ' << accent;
     settings << "\nsystem 0 " << pocket << ' ' << clock24h << ' ' << clockOffsetMinutes
+             << "\nwifi " << static_cast<int>(wifiMode)
              << "\nlibrary " << static_cast<int>(tab) << ' ' << albumsInGrid << '\n';
     for (const auto sortedTab : {Tab::Albums, Tab::Artists, Tab::Songs}) {
         const auto index = static_cast<int>(sortedTab);

@@ -879,6 +879,9 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     DeckUi app;
     std::error_code boardError;
     const bool nibosShortcuts = kiosk && std::filesystem::exists("/usr/lib/nibos/board.conf", boardError);
+    const bool manageWifiRadio = kiosk && !bluetoothDemo && wifiRadioSupported();
+    if (manageWifiRadio)
+        app.wifiRadio = DeckUi::WifiRadioState::Updating;
     if (kiosk) {
         app.enableHardwareBacklight();
         app.enableHardwareVolume();
@@ -1237,6 +1240,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     Uint64 nextBatteryPoll = 0;
     Uint64 nextBrightnessPoll = 0;
     Uint64 nextWifiPoll = 0;
+    std::future<std::optional<bool>> wifiRadioTask;
+    std::optional<bool> requestedWifiRadio;
     constexpr Uint64 saveInterval = 3'000'000'000ULL;
     Uint64 nextSettingsSave = tick + saveInterval;
     Uint64 nextWebPublish = 0;
@@ -1867,6 +1872,24 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             }
         }
         app.update(dt);
+        if (manageWifiRadio) {
+            using State = DeckUi::WifiRadioState;
+            const auto enabled = app.desiredWifiEnabled();
+            if (wifiRadioTask.valid() && wifiRadioTask.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                const auto powered = wifiRadioTask.get();
+                if (requestedWifiRadio == enabled) {
+                    app.wifiRadio = !powered ? State::Failed : *powered ? State::On : State::Off;
+                    if (powered && !*powered)
+                        app.wifiConnected = false;
+                }
+                nextWifiPoll = 0;
+            }
+            if (enabled && !wifiRadioTask.valid() && (requestedWifiRadio != enabled || app.wifiRadio == State::Updating)) {
+                requestedWifiRadio = enabled;
+                app.wifiRadio = State::Updating;
+                wifiRadioTask = std::async(std::launch::async, setWifiRadioEnabled, *enabled);
+            }
+        }
         mpris.update(!libraryJob.valid());
         const bool settingsClosed = app.takeSettingsSyncRequest();
         if (!settingsPath.empty() && (settingsClosed || settingsInput || now >= nextSettingsSave)) {
