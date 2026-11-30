@@ -626,7 +626,12 @@ TrackDetailTags readTrackDetailTags(std::string_view path, std::stop_token stop)
     if (index < 0)
         return {};
     const auto& stream = *file->streams[index];
-    return {positivePrefix(tag(*file, stream, "disc")), tag(*file, stream, "genre")};
+    const auto disc = tag(*file, stream, "disc");
+    const auto slash = disc.find('/');
+    int discTotal = slash == std::string::npos ? 0 : positivePrefix(std::string_view(disc).substr(slash + 1));
+    if (!discTotal)
+        discTotal = positivePrefix(tag(*file, stream, "disctotal"), positivePrefix(tag(*file, stream, "totaldiscs")));
+    return {positivePrefix(disc), tag(*file, stream, "genre"), discTotal};
 }
 
 bool initializeMusicIndex(const std::filesystem::path& database, const std::filesystem::path& previousRoot,

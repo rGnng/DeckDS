@@ -22,8 +22,8 @@ constexpr Rect detailAlbum{detailTextX, detailArtBottom - 38, detailTextWidth, 3
 constexpr Rect detailArtist{detailTextX, detailAlbum.y - detailAlbum.h - detailLineGap, detailTextWidth, detailAlbum.h};
 constexpr Rect detailTitle{detailTextX, detailArtist.y - detailTitleHeight - detailLineGap, detailTextWidth, detailTitleHeight};
 constexpr Rect detailNumber{detailTextX, detailTitle.y - detailBadgeHeight - detailLineGap, detailTextWidth, detailBadgeHeight};
-constexpr Rect detailYearGenre{detailArt.x, detailArtBottom + 16, detailArt.w, 36};
-constexpr Rect detailFormat{detailArt.x, detailYearGenre.y + detailYearGenre.h + 6, 1024.f - 2 * detailArt.x, 36};
+constexpr Rect detailYearGenre{detailArt.x, detailArtBottom + 16, 1024.f - 2 * detailArt.x, 36};
+constexpr Rect detailFormat{detailArt.x, detailYearGenre.y + detailYearGenre.h + 6, detailYearGenre.w, 36};
 constexpr Size stageTextSize = Size::Title;
 constexpr float vuRedPosition = .72f;
 constexpr float vuFrameEdge = 2.f;
@@ -320,7 +320,9 @@ void drawTrackDetails(Draw& d, const Track* track, const std::optional<TrackDeta
     if (!track)
         return;
 
-    const int disc = tags ? tags->disc : (track->disc > 1 ? track->disc : 0);
+    const int discNumber = tags && tags->disc > 0 ? tags->disc : track->disc;
+    const bool multiDisc = tags && tags->discTotal > 0 ? tags->discTotal > 1 : track->multiDiscAlbum;
+    const int disc = discNumber > 1 || multiDisc ? discNumber : 0;
     std::string number;
     if (track->number > 0) {
         number = track->number < 10 ? "0" + std::to_string(track->number) : std::to_string(track->number);
@@ -341,17 +343,13 @@ void drawTrackDetails(Draw& d, const Track* track, const std::optional<TrackDeta
     d.label(track->artist, detailArtist, stageTextSize, p.dim, Face::Display, Align::Left, false, true, 600);
     d.label(track->album, detailAlbum, stageTextSize, p.muted, Face::Display, Align::Left, false, true, 500);
 
-    auto genreLine = detailYearGenre;
-    if (track->year > 0) {
-        const auto year = std::to_string(track->year);
-        auto yearBox = detailYearGenre;
-        yearBox.w = even(d.textWidth(year, stageTextSize, Face::Mono, true) + 4);
-        d.label(year, yearBox, stageTextSize, p.dim, Face::Mono, Align::Left, true);
-        genreLine.x += yearBox.w + 12;
-        genreLine.w -= yearBox.w + 12;
+    std::string yearGenre = track->year > 0 ? std::to_string(track->year) : "Unknown Year";
+    if (tags || track->path.empty() || track->missing) {
+        const auto genre = tags ? std::string_view(tags->genre) : std::string_view{};
+        yearGenre += "  ";
+        yearGenre += genre.find_first_not_of(" \t\r\n") == std::string_view::npos ? "Unknown Genre" : genre;
     }
-    if (tags)
-        d.label(tags->genre, genreLine, stageTextSize, p.dim, Face::Display, Align::Left, false, true, 500);
+    d.label(yearGenre, detailYearGenre, stageTextSize, p.dim, Face::Display, Align::Left, false, true, 500);
 
     std::string format(track->format);
     const auto appendFormat = [&](std::string_view part) {

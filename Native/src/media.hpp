@@ -98,6 +98,7 @@ struct WaveformSource { std::string_view key, path; };
 struct TrackDetailTags {
     int disc = 0;
     std::string genre;
+    int discTotal = 0;
 };
 void setMediaCacheDirectory(std::filesystem::path directory);
 uint64_t mediaCacheRevision();

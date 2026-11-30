@@ -19,6 +19,7 @@ struct Track {
     bool lossless = false, missing = false;
     std::string_view libraryId{}, albumId{}, artistId{}, albumArtistId{};
     bool disabled = false;
+    bool multiDiscAlbum = false;
 };
 
 struct IconAsset { std::string_view name, svg; };

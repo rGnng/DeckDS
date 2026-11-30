@@ -137,6 +137,10 @@ void Player::rebuildMediaTracks()
     tracks.clear();
     tracks.reserve(mediaFiles.size());
     disabledTrackCount = 0;
+    std::unordered_set<std::string_view> multiDiscAlbums;
+    for (const auto& file : mediaFiles)
+        if (file.disc > 1 && !file.albumId.empty() && !file.disabled)
+            multiDiscAlbums.insert(file.albumId);
     for (auto& file : mediaFiles) {
         disabledTrackCount += file.disabled;
         file.visualKey = mediaKey("visual-v1|" + file.path + "|" + std::to_string(file.modificationStamp) +
@@ -145,7 +149,7 @@ void Player::rebuildMediaTracks()
                           file.added, file.disc, file.number, file.year, file.duration,
                           file.path, file.albumArtist, file.modified, file.visualKey, file.bytes, file.channels, file.bitDepth,
                           file.lossless, file.missing, file.libraryId, file.albumId, file.artistId, file.albumArtistId,
-                          file.disabled});
+                          file.disabled, multiDiscAlbums.contains(file.albumId)});
     }
 }
 
