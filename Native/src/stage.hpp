@@ -18,5 +18,5 @@ void drawTopChrome(Draw& draw, const Player& player, float titleOpacity, std::st
                    int batteryPercent, bool batteryCharging, TopConnection connection, bool bluetoothConnected,
                    std::optional<float> syncPhase, float progressSlide, float titleMarqueeTime);
 void drawWaveform(Draw& draw, const Player& player, const std::optional<MediaWaveform>& decoded,
-                  Rect area, float bottomRadius, float reveal, float loadReveal, float playheadOpacity,
+                  Rect area, float reveal, float loadReveal, float playheadOpacity,
                   float lastPlayheadProgress);

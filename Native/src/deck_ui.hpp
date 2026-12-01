@@ -177,10 +177,11 @@ private:
     };
 
     static constexpr int brightnessLevels[] = {15, 30, 45, 60, 75, 90, 100};
-    static constexpr Rect deckPlaybackCard{16, 92, 992, 240};
+    static constexpr Rect deckPlaybackCard{16, 92, 992, 428};
     static constexpr float deckWaveTop = 166.f;
+    static constexpr float deckTransportTop = 348.f;
     static constexpr Rect deckWave{deckPlaybackCard.x, deckWaveTop, deckPlaybackCard.w,
-                                   deckPlaybackCard.y + deckPlaybackCard.h - deckWaveTop};
+                                   deckTransportTop - deckWaveTop};
     static constexpr Rect volumeGroup{16, 536, 992, 94};
     static constexpr Rect volumeZone{volumeGroup.x + volumeGroup.h, volumeGroup.y,
                                      volumeGroup.w - 2 * volumeGroup.h, volumeGroup.h};

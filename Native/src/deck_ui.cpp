@@ -924,8 +924,8 @@ void DeckUi::transport(Draw& d)
         shadePressedZone(d, zone, interior, interiorRadius, down ? 1.f : amount);
         return amount;
     };
-    const auto groupDivider = [&](Rect group, float x) {
-        d.rect({x - frameEdge / 2, group.y + frameEdge, frameEdge, group.h - 2 * frameEdge}, p.border);
+    const auto groupDivider = [&](Rect interior, float x) {
+        d.rect({x - frameEdge / 2, interior.y, frameEdge, interior.h}, p.border);
     };
     const auto groupButton = [&](Rect zone, Rect interior, Action action, int data, std::string_view glyph,
                                  float iconSide, int pixelSize, Color ink, bool marker = false) {
@@ -980,34 +980,33 @@ void DeckUi::transport(Draw& d)
     d.rect({contextZone.x - 1, contextZone.y, 2, contextZone.h}, p.border);
     d.rect({settingsZone.x - 1, settingsZone.y, 2, settingsZone.h}, p.border);
 
-    d.clip(deckWave);
-    d.round(cardInterior, interiorRadius, p.bg);
-    d.unclip();
+    d.rect({cardInterior.x, deckWave.y, cardInterior.w, deckWave.h}, p.bg);
     d.rect({cardInterior.x, deckWave.y, cardInterior.w, frameEdge}, p.border);
+    d.rect({cardInterior.x, deckTransportTop - frameEdge, cardInterior.w, frameEdge}, p.border);
 
     const auto signalArea = inset(deckWave, frameEdge);
-    drawWaveform(d, player, deckWaveform, signalArea, interiorRadius, smooth(deckProgressTransition - 1.f),
+    drawWaveform(d, player, deckWaveform, signalArea, smooth(deckProgressTransition - 1.f),
                  smooth(waveformLoadProgress), deckPlayheadOpacity, lastPlayheadProgress);
     hit(deckWave, Action::Scrub);
 
-    constexpr Rect playbackGroup{16, 348, 992, 172};
+    constexpr Rect playbackGroup{deckPlaybackCard.x, deckTransportTop, deckPlaybackCard.w,
+                                 deckPlaybackCard.y + deckPlaybackCard.h - deckTransportTop};
     constexpr float sideWidth = 184.f;
     constexpr float playWidth = playbackGroup.w - 3 * sideWidth;
     constexpr Rect previousZone{playbackGroup.x, playbackGroup.y, sideWidth, playbackGroup.h};
     constexpr Rect playZone{previousZone.x + previousZone.w, playbackGroup.y, playWidth, playbackGroup.h};
     constexpr Rect nextZone{playZone.x + playZone.w, playbackGroup.y, sideWidth, playbackGroup.h};
     constexpr Rect starZone{nextZone.x + nextZone.w, playbackGroup.y, sideWidth, playbackGroup.h};
-    const auto playbackInterior = inset(playbackGroup, frameEdge);
-    d.frame(playbackGroup, playbackRadius, p.card, p.border, frameEdge);
+    const Rect playbackInterior{cardInterior.x, playbackGroup.y, cardInterior.w, playbackGroup.h - frameEdge};
     const bool playEnabled = !player.callInProgress();
-    groupButton(previousZone, playbackInterior, Action::Previous, 0, "prev", 48, 48, p.text);
-    groupButton(playZone, playbackInterior, playEnabled ? Action::Play : Action::None, 0,
+    groupButton(previousZone, cardInterior, Action::Previous, 0, "prev", 48, 48, p.text);
+    groupButton(playZone, cardInterior, playEnabled ? Action::Play : Action::None, 0,
                 player.playing ? "pause" : "play", 56, 64, playEnabled ? p.accent : p.dim);
-    groupButton(nextZone, playbackInterior, Action::Next, 0, "next", 48, 48, p.text);
-    groupButton(starZone, playbackInterior, Action::Star, player.current,
+    groupButton(nextZone, cardInterior, Action::Next, 0, "next", 48, 48, p.text);
+    groupButton(starZone, cardInterior, Action::Star, player.current,
                 track && player.stars[player.current] ? "star-filled" : "star", 48, 48, p.text);
     for (const auto zone : {playZone, nextZone, starZone})
-        groupDivider(playbackGroup, zone.x);
+        groupDivider(playbackInterior, zone.x);
 
     const auto volumeInterior = inset(volumeGroup, frameEdge);
     d.frame(volumeGroup, playbackRadius, p.card, p.border, frameEdge);
@@ -1033,8 +1032,8 @@ void DeckUi::transport(Draw& d)
                           : route == OutputVolume::Route::Headphone ? "headphones" : "audio-output";
     volumeButton({volumeZone.x + volumeZone.w, volumeGroup.y, volumeGroup.h, volumeGroup.h},
                  Action::Output, outputIcon);
-    groupDivider(volumeGroup, volumeZone.x);
-    groupDivider(volumeGroup, volumeZone.x + volumeZone.w);
+    groupDivider(volumeInterior, volumeZone.x);
+    groupDivider(volumeInterior, volumeZone.x + volumeZone.w);
 
     const int effVol = isMuted ? 0 : volume.percent;
     const float filled = even(volumeTrack.w * effVol / 100.f);
@@ -1062,7 +1061,7 @@ void DeckUi::transport(Draw& d)
     groupButton(quickZone(3), quickInterior, Action::Album, player.current, "goto-album",
                 quickIconSize, quickIconSize, p.dim);
     for (int i = 1; i < 4; ++i)
-        groupDivider(quickGroup, quickZone(i).x);
+        groupDivider(quickInterior, quickZone(i).x);
 }
 
 DeckUi::RootCatalog* DeckUi::rootCatalog() const

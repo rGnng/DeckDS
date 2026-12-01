@@ -532,7 +532,7 @@ void drawTopChrome(Draw& d, const Player& player, float titleOpacity, std::strin
 }
 
 void drawWaveform(Draw& d, const Player& player, const std::optional<MediaWaveform>& decoded,
-                  Rect r, float bottomRadius, float reveal, float loadReveal, float playheadOpacity,
+                  Rect r, float reveal, float loadReveal, float playheadOpacity,
                   float lastPlayheadProgress)
 {
     const auto& p = d.p();
@@ -554,15 +554,7 @@ void drawWaveform(Draw& d, const Player& player, const std::optional<MediaWavefo
         const float x = std::clamp(position - width / 2, r.x, r.x + r.w - width);
         const auto ink = alpha(p.text, playheadOpacity);
         const float height = r.h * reveal;
-        const Rect cursor{x, center - height / 2, width, height};
-        if (bottomRadius > 0 && (cursor.x < r.x + bottomRadius ||
-                                 cursor.x + cursor.w > r.x + r.w - bottomRadius)) {
-            d.clip(cursor);
-            d.round({r.x, r.y - bottomRadius, r.w, r.h + bottomRadius}, bottomRadius, ink);
-            d.unclip();
-        } else {
-            d.rect(cursor, ink);
-        }
+        d.rect({x, center - height / 2, width, height}, ink);
     };
     const auto paintBaseline = [&] {
         const float opacity = flat ? 1.f : 1.f - loadReveal;
