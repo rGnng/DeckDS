@@ -42,11 +42,11 @@ enum SettingsRow {
     BrightnessRow,
     VisualThemeRow,
     AccentRow,
-    WifiRow,
     TimeFormatRow,
 #if DECKDS_ENABLE_SET_CLOCK
     SetClockRow,
 #endif
+    WifiRow,
     SfxRow,
     SfxVolumeRow,
     SfxOutputRow,
@@ -81,9 +81,14 @@ constexpr float songRowHeight = 92.f;
 constexpr float listRowGap = 12.f;
 constexpr float listTitleHeight = 44.f;
 constexpr float listSubtitleHeight = 36.f;
-constexpr float firstSettingsRowHeight = 152.f;
-constexpr float settingsRowHeight = 136.f;
-constexpr float settingsRowGap = 14.f;
+constexpr float settingsLeft = 16.f;
+constexpr float settingsWidth = 916.f;
+constexpr float settingsLabelWidth = 226.f;
+constexpr float settingsRowHeight = 76.f;
+constexpr float settingsHeadingHeight = 42.f;
+constexpr float settingsGroupGap = 14.f;
+constexpr float brightnessTrackLeft = settingsLeft + settingsLabelWidth + 40.f;
+constexpr float brightnessTrackWidth = settingsWidth - settingsLabelWidth - 80.f;
 constexpr float carVolumeLeft = 307.f;
 constexpr float carVolumeWidth = 530.f;
 constexpr int carSettingsHeaderRow = -1;
@@ -120,10 +125,21 @@ float scrollRailFraction(Rect rail, float y)
     return (y - rail.y - railThumbCenterInset) / (rail.h - railThumbHeight);
 }
 
+Rect centeredSheet(float height)
+{
+    return {62, even((fullPanel.h - height) / 2), 900, height};
+}
+
 constexpr float settingsRowOffset(int row)
 {
-    return row == BrightnessRow ? 0.f : firstSettingsRowHeight + settingsRowGap +
-                                       (row - 1) * (settingsRowHeight + settingsRowGap);
+    const int groupGaps = (row >= WifiRow) + (row >= SfxRow) + (row >= LidCloseRow) + (row >= LibraryScanRow);
+    const int headings = row >= SfxRow ? 2 : 1;
+    return row * settingsRowHeight + headings * settingsHeadingHeight + groupGaps * settingsGroupGap;
+}
+
+constexpr float settingsHeightForRow(int row)
+{
+    return settingsRowHeight + (row == LibraryScanRow ? settingsHeadingHeight : 0.f);
 }
 
 int lastSettingsRow()
@@ -133,7 +149,8 @@ int lastSettingsRow()
 
 float settingsContentHeight()
 {
-    return settingsRowOffset(lastSettingsRow()) + settingsRowHeight;
+    const int last = lastSettingsRow();
+    return settingsRowOffset(last) + settingsHeightForRow(last);
 }
 
 float rowTextTop(Rect row, bool hasSubtitle)
@@ -555,6 +572,21 @@ void DeckUi::update(double dt)
     scrollWithStick(step);
 }
 
+namespace {
+std::string scanCount(size_t number)
+{
+    auto text = std::to_string(number);
+    for (auto i = text.size(); i > 3; i -= 3)
+        text.insert(i - 3, 1, ',');
+    return text;
+}
+
+int scanPercent(size_t checked, size_t total)
+{
+    return total ? static_cast<int>(std::min(99.0, 100.0 * checked / total)) : 0;
+}
+}
+
 void DeckUi::MusicScan::draw(Draw& d, Rect area, Size titleSize, Size percentSize) const
 {
     constexpr std::string_view labels[] = {"Scanning.", "Scanning..", "Scanning..."};
@@ -564,22 +596,16 @@ void DeckUi::MusicScan::draw(Draw& d, Rect area, Size titleSize, Size percentSiz
     const float row = area.h / 3;
     d.label(labels[phase], {center - width / 2, area.y, width, row},
             titleSize, d.p().text, Face::Mono, Align::Left, true);
-    const int percent = total ? static_cast<int>(std::min(99.0, 100.0 * checked / total)) : 0;
+    const int percent = scanPercent(checked, total);
     const float percentWidth = d.textWidth("99%", percentSize, Face::Mono, true);
     d.label(std::to_string(percent) + "%", {center - percentWidth / 2, area.y + row, percentWidth, row},
             percentSize, d.p().dim, Face::Mono, Align::Right, true);
 
-    const auto grouped = [](size_t number) {
-        auto text = std::to_string(number);
-        for (auto i = text.size(); i > 3; i -= 3)
-            text.insert(i - 3, 1, ',');
-        return text;
-    };
     const float slashWidth = d.textWidth("/", percentSize, Face::Mono);
     const float gap = slashWidth / 4;
     const float column = (area.w - slashWidth) / 2 - gap;
-    auto doneLabel = grouped(checked);
-    auto totalLabel = total ? grouped(total) : "?";
+    auto doneLabel = scanCount(checked);
+    auto totalLabel = total ? scanCount(total) : "?";
     if (d.textWidth(totalLabel, percentSize, Face::Mono) > column) {
         doneLabel = std::to_string(checked);
         totalLabel = std::to_string(total);
@@ -589,6 +615,20 @@ void DeckUi::MusicScan::draw(Draw& d, Rect area, Size titleSize, Size percentSiz
     d.label("/", {center - slashWidth / 2, y, slashWidth, row}, percentSize, d.p().dim, Face::Mono);
     d.label(totalLabel, {center + slashWidth / 2 + gap, y, column, row},
             percentSize, d.p().dim, Face::Mono);
+}
+
+void DeckUi::MusicScan::drawStatus(Draw& d, Rect area) const
+{
+    const int percent = scanPercent(checked, total);
+    const std::string count = scanCount(checked) + " / " + (total ? scanCount(total) : "?");
+    constexpr std::string_view labels[] = {"Scanning.", "Scanning..", "Scanning..."};
+    const auto phase = (SDL_GetTicks() - started) / 300 % std::size(labels);
+    const float right = area.x + area.w;
+    const float statusX = right - 446.f;
+    d.label(labels[phase], {statusX, area.y, 152, area.h}, Size::Sub, d.p().dim, Face::Mono);
+    d.label(std::to_string(percent) + "%", {statusX + 154, area.y, 54, area.h}, Size::Sub,
+            d.p().accent, Face::Mono, Align::Right, true);
+    d.label(count, {statusX + 225, area.y, 221, area.h}, Size::Sub, d.p().dim, Face::Mono, Align::Right);
 }
 
 void DeckUi::upper(Draw& d, SDL_Texture* fadeLayer)
@@ -642,7 +682,9 @@ void DeckUi::lower(Draw& d)
     }
     d.clear(d.p().bg);
     tabs(d);
-    if (tab == Tab::Deck) {
+    if (sheet == Sheet::Settings) {
+        settingsUi(d);
+    } else if (tab == Tab::Deck) {
         transport(d);
     } else if (tabContent == TabContent::ShowTabs) {
         tabContent = TabContent::PrepareList;
@@ -653,7 +695,7 @@ void DeckUi::lower(Draw& d)
         if (keyboardHeight > 1 && sheet == Sheet::None)
             keypadUi(d);
     }
-    if (sheet != Sheet::None)
+    if (sheet != Sheet::None && sheet != Sheet::Settings)
         overlay(d);
     if (!screenBacklight.available())
         d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
@@ -849,6 +891,30 @@ void DeckUi::transport(Draw& d)
     constexpr float headerPadding = 20.f;
     const auto cardInterior = inset(deckPlaybackCard, frameEdge);
     const float playbackRadius = d.vfd() ? 2.f : 16.f;
+    const float interiorRadius = playbackRadius - frameEdge;
+    const auto pressZone = [&](Rect zone, Rect interior, Action action, int data = 0) {
+        if (action == Action::None)
+            return 0.f;
+        hit(zone, action, data);
+        const bool down = (pressed && pressed->action == action && pressed->data == data && !dragging) ||
+                          isUiHeld(action, data);
+        const float amount = activePressAmount(action, data, zone);
+        shadePressedZone(d, zone, interior, interiorRadius, down ? 1.f : amount);
+        return amount;
+    };
+    const auto groupDivider = [&](Rect group, float x) {
+        d.rect({x - frameEdge / 2, group.y + frameEdge, frameEdge, group.h - 2 * frameEdge}, p.border);
+    };
+    const auto groupButton = [&](Rect zone, Rect interior, Action action, int data, std::string_view glyph,
+                                 float iconSide, int pixelSize, Color ink, bool marker = false) {
+        const float amount = pressZone(zone, interior, action, data);
+        const float x = zone.x + even((zone.w - iconSide) / 2);
+        const float y = zone.y + even((zone.h - iconSide) / 2);
+        d.icon(glyph, {x, y, iconSide, iconSide}, mix(ink, p.accent, amount), pixelSize);
+        if (marker)
+            d.circle(zone.x + even(zone.w / 2), zone.y + zone.h - 16, 4, p.text);
+    };
+
     d.frame(deckPlaybackCard, playbackRadius, p.card, p.border, frameEdge);
     const std::string elapsed = timecode(player.seconds);
     const std::string duration = timecode(track ? track->duration : 0);
@@ -869,46 +935,29 @@ void DeckUi::transport(Draw& d)
     d.label(elapsed, {elapsedX, 108, elapsedW, 48}, Size::Body, p.accent, Face::Mono, Align::Right, true);
     d.label(total, {totalX, 108, totalW, 48}, Size::Body, p.muted, Face::Mono, Align::Right, true);
     const auto shortcutButton = [&](Rect r, Action act, int data, std::string_view glyph, std::string_view keycap,
-                                    float keycapWidth, int iconSize, int vfdSize, Color fill, int corner) {
-        hit(r, act, data);
-        const bool down = (pressed && pressed->action == act && pressed->data == data && !dragging) ||
-                          isUiHeld(act, data);
-        const float amount = activePressAmount(act, data, r);
-        if (!fill.a)
-            shadePressedZone(d, r, cardInterior, playbackRadius - frameEdge, down ? 1.f : amount);
+                                    float keycapWidth) {
+        const float amount = pressZone(r, cardInterior, act, data);
         const float dx = even(.06f * amount * r.w / 2);
         const float dy = even(.06f * amount * r.h / 2);
         r = {r.x + dx, r.y + dy, r.w - 2 * dx, r.h - 2 * dy};
-        if (fill.a) {
-            const float radius = d.vfd() ? 2.f : static_cast<float>(corner);
-            if (amount > .01f)
-                d.strokeRound(inset(r, -4), radius + 4, p.soft, 4);
-            d.frame(r, radius, down ? mix(fill, p.raised, .55f) : fill, down ? p.accent : p.strong);
-        }
-
         constexpr float gap = 8;
         constexpr float keycapHeight = 26;
-        const float size = static_cast<float>(d.vfd() ? vfdSize : iconSize);
-        const bool cornerKeycap = act == Action::Stage;
-        const float contentWidth = cornerKeycap ? size : size + gap + keycapWidth;
+        const float size = d.vfd() ? 32.f : 24.f;
+        const float contentWidth = size + gap + keycapWidth;
         const float x = r.x + (r.w - contentWidth) / 2;
-        const auto ink = fill.a ? p.text : mix(p.text, p.accent, amount);
-        d.icon(glyph, {x, r.y + (r.h - size) / 2, size, size}, ink, vfdSize);
-        const Rect keycapBox = cornerKeycap
-            ? Rect{r.x + r.w - keycapWidth - gap, r.y + gap, keycapWidth, keycapHeight}
-            : Rect{x + size + gap, r.y + (r.h - keycapHeight) / 2, keycapWidth, keycapHeight};
+        d.icon(glyph, {x, r.y + (r.h - size) / 2, size, size}, mix(p.text, p.accent, amount), 32);
+        const Rect keycapBox{x + size + gap, r.y + (r.h - keycapHeight) / 2, keycapWidth, keycapHeight};
         d.icon(keycap, keycapBox, p.dim, 0);
     };
     const float headerHeight = deckWave.y - cardInterior.y;
     const float shortcutWidth = (cardInterior.x + cardInterior.w - shortcutStart) / 2;
     const Rect contextZone{shortcutStart, cardInterior.y, shortcutWidth, headerHeight};
     const Rect settingsZone{shortcutStart + shortcutWidth, cardInterior.y, shortcutWidth, headerHeight};
-    shortcutButton(contextZone, Action::Context, player.current, "more", "keycap-y", 26, 24, 32, {}, 12);
-    shortcutButton(settingsZone, Action::Settings, 0, "settings", "keycap-sel", 46, 24, 32, {}, 12);
+    shortcutButton(contextZone, Action::Context, player.current, "more", "keycap-y", 26);
+    shortcutButton(settingsZone, Action::Settings, 0, "settings", "keycap-sel", 46);
     d.rect({contextZone.x - 1, contextZone.y, 2, contextZone.h}, p.border);
     d.rect({settingsZone.x - 1, settingsZone.y, 2, settingsZone.h}, p.border);
 
-    const float interiorRadius = playbackRadius - frameEdge;
     d.clip(deckWave);
     d.round(cardInterior, interiorRadius, p.bg);
     d.unclip();
@@ -919,28 +968,29 @@ void DeckUi::transport(Draw& d)
                  smooth(waveformLoadProgress), deckPlayheadOpacity, lastPlayheadProgress);
     hit(deckWave, Action::Scrub);
 
-    button(d, {16, 348, 172, 172}, Action::Previous, 0, "prev", {}, false, false, 48,
-           std::nullopt, std::nullopt, 48, 18);
+    constexpr Rect playbackGroup{16, 348, 992, 172};
+    constexpr float sideWidth = 184.f;
+    constexpr float playWidth = playbackGroup.w - 3 * sideWidth;
+    constexpr Rect previousZone{playbackGroup.x, playbackGroup.y, sideWidth, playbackGroup.h};
+    constexpr Rect playZone{previousZone.x + previousZone.w, playbackGroup.y, playWidth, playbackGroup.h};
+    constexpr Rect nextZone{playZone.x + playZone.w, playbackGroup.y, sideWidth, playbackGroup.h};
+    constexpr Rect starZone{nextZone.x + nextZone.w, playbackGroup.y, sideWidth, playbackGroup.h};
+    const auto playbackInterior = inset(playbackGroup, frameEdge);
+    d.frame(playbackGroup, playbackRadius, p.card, p.border, frameEdge);
     const bool playEnabled = !player.callInProgress();
-    button(d, {204, 348, 428, 172}, playEnabled ? Action::Play : Action::None, 0,
-           player.playing ? "pause" : "play", {}, false, playEnabled, 56,
-           std::nullopt, playEnabled ? std::nullopt : std::optional(p.dim), 64, 18);
-    button(d, {648, 348, 172, 172}, Action::Next, 0, "next", {}, false, false, 48,
-           std::nullopt, std::nullopt, 48, 18);
-    button(d, {836, 348, 172, 172}, Action::Star, player.current,
-           track && player.stars[player.current] ? "star-filled" : "star", {}, false, false, 48,
-           std::nullopt, std::nullopt, 48, 18);
+    groupButton(previousZone, playbackInterior, Action::Previous, 0, "prev", 48, 48, p.text);
+    groupButton(playZone, playbackInterior, playEnabled ? Action::Play : Action::None, 0,
+                player.playing ? "pause" : "play", 56, 64, playEnabled ? p.accent : p.dim);
+    groupButton(nextZone, playbackInterior, Action::Next, 0, "next", 48, 48, p.text);
+    groupButton(starZone, playbackInterior, Action::Star, player.current,
+                track && player.stars[player.current] ? "star-filled" : "star", 48, 48, p.text);
+    for (const auto zone : {playZone, nextZone, starZone})
+        groupDivider(playbackGroup, zone.x);
 
-    const float volumeRadius = d.vfd() ? 2.f : 16.f;
-    d.frame(volumeGroup, volumeRadius, p.card, p.border, frameEdge);
-    const float separatorY = volumeZone.y + frameEdge;
-    const float separatorH = volumeZone.h - 2 * frameEdge;
-
+    const auto volumeInterior = inset(volumeGroup, frameEdge);
+    d.frame(volumeGroup, playbackRadius, p.card, p.border, frameEdge);
     const auto volumeButton = [&](Rect zone, Action action, std::string_view glyph) {
-        hit(zone, action);
-        const bool down = (pressed && pressed->action == action && !dragging) || isUiHeld(action, 0);
-        const float amount = activePressAmount(action, 0, zone);
-        shadePressedZone(d, zone, inset(volumeGroup, frameEdge), volumeRadius - frameEdge, down ? 1.f : amount);
+        const float amount = pressZone(zone, volumeInterior, action);
         constexpr float iconSide = 36;
         float x = zone.x + even((zone.w - iconSide) / 2);
         float y = zone.y + even((zone.h - iconSide) / 2);
@@ -961,8 +1011,8 @@ void DeckUi::transport(Draw& d)
                           : route == OutputVolume::Route::Headphone ? "headphones" : "audio-output";
     volumeButton({volumeZone.x + volumeZone.w, volumeGroup.y, volumeGroup.h, volumeGroup.h},
                  Action::Output, outputIcon);
-    d.rect({volumeZone.x - 1, separatorY, 2, separatorH}, p.border);
-    d.rect({volumeZone.x + volumeZone.w - 1, separatorY, 2, separatorH}, p.border);
+    groupDivider(volumeGroup, volumeZone.x);
+    groupDivider(volumeGroup, volumeZone.x + volumeZone.w);
 
     const int effVol = isMuted ? 0 : volume.percent;
     const float filled = even(volumeTrack.w * effVol / 100.f);
@@ -971,16 +1021,26 @@ void DeckUi::transport(Draw& d)
     d.round({volumeTrack.x, volumeTrack.y, filled, volumeTrack.h}, railRadius, p.dim);
     hit(volumeZone, Action::Volume);
 
-    constexpr int quickPadIconSize = 48;
-    shortcutButton({16, 646, 236, 104}, Action::Stage, 0, stageIcons[static_cast<size_t>(stage)], "keycap-x", 26,
-                   quickPadIconSize, quickPadIconSize, p.card, 14);
-    button(d, {268, 646, 236, 104}, Action::Shuffle, 0, "shuffle", {}, false, false, quickPadIconSize,
-           std::nullopt, player.shuffle ? p.text : p.muted, quickPadIconSize, 14, player.shuffle);
-    button(d, {520, 646, 236, 104}, Action::Repeat, 0, player.repeat == 2 ? "repeat-one" : "repeat", {},
-           false, false, quickPadIconSize, std::nullopt, player.repeat ? p.text : p.muted,
-           quickPadIconSize, 14, player.repeat != 0);
-    button(d, {772, 646, 236, 104}, Action::Album, player.current, "goto-album", {},
-           false, false, quickPadIconSize, std::nullopt, p.dim, quickPadIconSize);
+    constexpr Rect quickGroup{16, 646, 992, 104};
+    const auto quickInterior = inset(quickGroup, frameEdge);
+    const auto quickZone = [&](int index) {
+        constexpr float width = quickGroup.w / 4;
+        return Rect{quickGroup.x + index * width, quickGroup.y, width, quickGroup.h};
+    };
+    d.frame(quickGroup, playbackRadius, p.card, p.border, frameEdge);
+    constexpr int quickIconSize = 48;
+    const auto stageZone = quickZone(0);
+    groupButton(stageZone, quickInterior, Action::Stage, 0, stageIcons[static_cast<size_t>(stage)],
+                quickIconSize, quickIconSize, p.text);
+    d.icon("keycap-x", {stageZone.x + stageZone.w - 34, stageZone.y + 8, 26, 26}, p.dim, 0);
+    groupButton(quickZone(1), quickInterior, Action::Shuffle, 0, "shuffle",
+                quickIconSize, quickIconSize, player.shuffle ? p.text : p.muted, player.shuffle);
+    groupButton(quickZone(2), quickInterior, Action::Repeat, 0, player.repeat == 2 ? "repeat-one" : "repeat",
+                quickIconSize, quickIconSize, player.repeat ? p.text : p.muted, player.repeat != 0);
+    groupButton(quickZone(3), quickInterior, Action::Album, player.current, "goto-album",
+                quickIconSize, quickIconSize, p.dim);
+    for (int i = 1; i < 4; ++i)
+        groupDivider(quickGroup, quickZone(i).x);
 }
 
 DeckUi::RootCatalog* DeckUi::rootCatalog() const
@@ -2079,9 +2139,8 @@ void DeckUi::audioOutputUi(Draw& d)
     const int count = audioOutputRows();
     const float contentHeight = count * sheetOptionPitch;
     const float visibleHeight = std::min(contentHeight, audioOutputListHeight);
-    const float height = 116.f + visibleHeight;
-    const float top = 76.f + even((692.f - height) / 2.f);
-    const float listTop = top + 106.f;
+    const auto card = centeredSheet(116.f + visibleHeight);
+    const float listTop = card.y + 106.f;
     constexpr int unpairHintSize = 26;
     const auto unpairLabel = "Unpair";
     const auto unpairConfirm = "Unpair?";
@@ -2089,7 +2148,6 @@ void DeckUi::audioOutputUi(Draw& d)
                                               d.textWidth(unpairConfirm, Size::Sub, Face::Display, true));
     const float unpairMargin = trailingGlyphPadding + unpairHintSize + trailingGlyphGap;
     const float actionWidth = std::max(170.f, even(longestUnpairLabel + 2 * unpairMargin + 2.f));
-    const Rect card{62, top, 900, height};
     const float radius = d.vfd() ? 2.f : 22.f;
     d.frame(card, radius, p.card, p.border);
     const auto header = sheetHeader(d, card, radius);
@@ -2229,13 +2287,237 @@ void DeckUi::audioOutputUi(Draw& d)
         drawScrollbar(d, rail, sheetListScroll, sheetListLimit, Action::OutputRail, dotRailTicks);
 }
 
+void DeckUi::settingsUi(Draw& d)
+{
+    const auto& p = d.p();
+    constexpr float edge = 2.f;
+    constexpr float headerRadius = 16.f;
+    constexpr Rect cover{0, 0, fullPanel.w, tabBarHeight};
+    constexpr Rect headerFrame{0, -headerRadius, cover.w, cover.h + headerRadius};
+    constexpr Rect close{cover.w - tabShoulderWidth, 0, tabShoulderWidth, cover.h};
+    const auto interior = inset(headerFrame, edge);
+    hits.clear();
+    d.rect(cover, p.bg);
+    d.frame(headerFrame, headerRadius, p.elevated, p.border, edge);
+    const auto headerButton = [&](Rect zone, Action action) {
+        hit(zone, action);
+        const bool down = (pressed && pressed->action == action && !dragging) || isUiHeld(action, 0);
+        const float press = down ? 1.f : activePressAmount(action, 0, zone);
+        if (press > 0.f)
+            fillCardZone(d, zone, interior, headerRadius - edge, mix(p.elevated, p.raised, press));
+        d.rect({zone.x - edge / 2, zone.y, edge, cover.h - edge}, p.border);
+        return mix(p.text, p.accent, press);
+    };
+    constexpr float iconSize = 32.f;
+    const auto closeInk = headerButton(close, Action::Back);
+    d.icon("close", {close.x + (close.w - iconSize) / 2, (close.h - edge - iconSize) / 2, iconSize, iconSize},
+           closeInk);
+    d.label("Settings", {24, 0, 480, cover.h - edge}, Size::Title, p.text, Face::Display, Align::Left, true);
+    const float radius = d.vfd() ? 2.f : 16.f;
+    if (carPlayAvailable) {
+        constexpr float width = 174.f;
+        const Rect car{close.x - width, 0, width, cover.h};
+        const auto ink = headerButton(car, Action::CarSettings);
+        d.icon("carplay", {car.x + 30, (car.h - edge - iconSize) / 2, iconSize, iconSize}, ink);
+        d.label("Car", {car.x + 72, 0, car.w - 80, cover.h - edge}, Size::Body, ink);
+        if (keypad && sheetSelection == carSettingsHeaderRow)
+            d.strokeRound(inset(car, 4), d.vfd() ? 2.f : 10.f, p.accent, 4);
+    }
+
+    settingsLimit = std::max(0.f, settingsContentHeight() + 8.f - settingsBox.h);
+    settingsScroll = std::clamp(settingsScroll, 0.f, settingsLimit);
+    settingsScrollTarget = std::clamp(settingsScrollTarget, 0.f, settingsLimit);
+    const float top = settingsBox.y + 4.f - even(settingsScroll);
+    d.clip(settingsBox);
+    hitClip = settingsBox;
+
+    std::optional<Rect> focused;
+    const auto rowBox = [&](int row) {
+        return Rect{settingsLeft, top + settingsRowOffset(row), settingsWidth, settingsHeightForRow(row)};
+    };
+    const auto drawGroup = [&](Rect first, Rect last, std::string_view title) {
+        const Rect group{first.x, first.y - settingsHeadingHeight, first.w,
+                         last.y + last.h - first.y + settingsHeadingHeight};
+        d.frame(group, radius, p.card, p.border);
+        d.label(title, {group.x + 20, group.y, group.w - 40, settingsHeadingHeight}, Size::Sub,
+                p.dim, Face::Display, Align::Left, true);
+        return group;
+    };
+    const auto rowDivider = [&](Rect group, float y) {
+        d.rect({group.x + edge, y - edge / 2, group.w - 2 * edge, edge}, p.border);
+    };
+    const auto columnDivider = [&](Rect group, Rect zone) {
+        if (zone.x <= group.x)
+            return;
+        const auto interior = inset(group, edge);
+        fillCardZone(d, {zone.x - edge / 2, zone.y, edge, zone.h}, interior, radius - edge, p.border);
+    };
+    const auto rowLabel = [&](Rect row, int index, std::string_view label, std::string_view status = {}) {
+        const Rect title{row.x + 20, row.y, settingsLabelWidth - 36, row.h};
+        auto labelBox = title;
+        if (!status.empty()) {
+            labelBox.y += 10;
+            labelBox.h = 28;
+            d.label(status, {title.x, row.y + 40, title.w, 26}, Size::Sub, p.dim,
+                    Face::Display, Align::Left, false, true);
+        }
+        d.label(label, labelBox, Size::Body, p.text, Face::Display, Align::Left, true);
+        if (keypad && sheetSelection == index)
+            focused = row;
+    };
+    const auto optionZone = [&](Rect row, int index, int count, float labelWidth = settingsLabelWidth) {
+        const float width = row.w - labelWidth;
+        const float left = row.x + labelWidth + even(width * index / count);
+        const float right = row.x + labelWidth + even(width * (index + 1) / count);
+        return Rect{left, row.y, right - left, row.h};
+    };
+    const auto segment = [&](Rect group, Rect zone, int option, std::string_view label, bool selected,
+                             bool enabled = true, bool focus = false, std::optional<Color> swatch = std::nullopt) {
+        if (enabled) {
+            hit(zone, Action::Option, option);
+            const bool down = (pressed && pressed->action == Action::Option && pressed->data == option && !dragging) ||
+                              isUiHeld(Action::Option, option);
+            const float press = down ? 1.f : activePressAmount(Action::Option, option, zone);
+            shadePressedZone(d, zone, inset(group, edge), radius - edge, press);
+        }
+        columnDivider(group, zone);
+        const Color ink = !enabled ? p.muted : selected ? p.accent : p.text;
+        if (swatch) {
+            constexpr float dot = 14, gap = 8;
+            const float labelWidth = std::min(d.textWidth(label, Size::Sub, Face::Display, true),
+                                              zone.w - dot - gap - 16);
+            const float x = zone.x + even((zone.w - dot - gap - labelWidth) / 2);
+            d.circle(x + dot / 2, zone.y + zone.h / 2, dot / 2, *swatch);
+            d.label(label, {x + dot + gap, zone.y, labelWidth, zone.h}, Size::Sub, ink,
+                    Face::Display, Align::Left, true, true);
+        } else {
+            d.label(label, {zone.x + 8, zone.y, zone.w - 16, zone.h}, Size::Sub, ink,
+                    Face::Display, Align::Center, true, true);
+        }
+        if (selected && enabled)
+            d.circle(zone.x + even(zone.w / 2), zone.y + zone.h - 14, 3, p.accent);
+        if (focus)
+            focused = zone;
+    };
+
+    const auto brightnessRow = rowBox(BrightnessRow);
+    const auto display = drawGroup(brightnessRow, rowBox(WifiRow - 1), "Display");
+    rowLabel(brightnessRow, BrightnessRow, "Brightness");
+    const auto brightnessControl = optionZone(brightnessRow, 0, 1);
+    columnDivider(display, brightnessControl);
+    const float trackY = brightnessRow.y + 22.f;
+    d.round({brightnessTrackLeft, trackY - 4, brightnessTrackWidth, 8}, 4, p.border);
+    const int brightness = brightnessStep();
+    for (int i = 0; i < static_cast<int>(std::size(brightnessLevels)); ++i) {
+        const float x = brightnessTrackLeft + even(i * brightnessTrackWidth / (std::size(brightnessLevels) - 1));
+        const bool selected = brightness == i;
+        d.circle(x, trackY, selected ? 10 : 5, selected ? p.accent : p.strong);
+        d.label(std::to_string(brightnessLevels[i]) + "%", {x - 30, brightnessRow.y + 36, 60, 28},
+                Size::Sub, selected ? p.accent : p.dim, Face::Mono, Align::Center, true);
+    }
+    hit(brightnessControl, Action::Brightness);
+
+    const auto themeRow = rowBox(VisualThemeRow);
+    rowLabel(themeRow, VisualThemeRow, "Theme");
+    for (int i = 0; i < static_cast<int>(std::size(themeNames)); ++i)
+        segment(display, optionZone(themeRow, i, std::size(themeNames)), i, themeNames[i], static_cast<int>(theme) == i);
+
+    const auto accentRow = rowBox(AccentRow);
+    rowLabel(accentRow, AccentRow, "Accent Color");
+    const auto presets = accentPresets(theme);
+    const int accent = currentAccent();
+    for (int i = 0; i < static_cast<int>(presets.size()); ++i)
+        segment(display, optionZone(accentRow, i, presets.size()), 10 + i, presets[i].name,
+                accent == i, true, false, presets[i].swatch);
+
+    const auto timeRow = rowBox(TimeFormatRow);
+    rowLabel(timeRow, TimeFormatRow, "Time Format");
+    segment(display, optionZone(timeRow, 0, 2), 50, "12-Hour", !clock24h);
+    segment(display, optionZone(timeRow, 1, 2), 51, "24-Hour", clock24h);
+#if DECKDS_ENABLE_SET_CLOCK
+    const auto clockRow = rowBox(SetClockRow);
+    rowLabel(clockRow, SetClockRow, "Set Clock", clockString() + (clockOffsetMinutes == 0 ? " (Auto)" : " (Manual)"));
+    constexpr std::array clockLabels{"-1 hr", "+1 hr", "-1 min", "+1 min", "Sync"};
+    for (int i = 0; i < static_cast<int>(clockLabels.size()); ++i)
+        segment(display, optionZone(clockRow, i, clockLabels.size()), 60 + i, clockLabels[i],
+                i == 4 && clockOffsetMinutes == 0, true, keypad && sheetSelection == SetClockRow && clockBtnFocus == i);
+#endif
+    for (int i = BrightnessRow; i < WifiRow; ++i)
+        rowDivider(display, rowBox(i).y);
+
+    const auto wifi = rowBox(WifiRow);
+    d.frame(wifi, radius, p.card, p.border);
+    rowLabel(wifi, WifiRow, "Wi-Fi", wifiRadioLabel(wifiRadio));
+    const bool canSwitchWifi = wifiRadio != WifiRadioState::Unavailable;
+    constexpr std::array wifiOffsets{0.f, 144.f, settingsWidth - settingsLabelWidth - 144.f,
+                                      settingsWidth - settingsLabelWidth};
+    for (int i = 0; i < static_cast<int>(wifiLabels.size()); ++i) {
+        const Rect zone{wifi.x + settingsLabelWidth + wifiOffsets[i], wifi.y,
+                        wifiOffsets[i + 1] - wifiOffsets[i], wifi.h};
+        segment(wifi, zone, firstWifiOption + i, wifiLabels[i], static_cast<int>(wifiMode) == i, canSwitchWifi);
+    }
+
+    const auto sfxRow = rowBox(SfxRow);
+    const auto sfxVolume = rowBox(SfxVolumeRow);
+    const auto sfxOutput = rowBox(SfxOutputRow);
+    const auto sound = drawGroup(sfxRow, sfxOutput, "Sound Effects");
+    rowLabel(sfxRow, SfxRow, "Feedback");
+    segment(sound, optionZone(sfxRow, 0, 2), 5, "On", player.sfx);
+    segment(sound, optionZone(sfxRow, 1, 2), 6, "Mute", !player.sfx);
+    rowLabel(sfxVolume, SfxVolumeRow, "Volume");
+    constexpr std::array volumeLabels{"Low", "Mid", "High"};
+    for (int i = 0; i < static_cast<int>(volumeLabels.size()); ++i)
+        segment(sound, optionZone(sfxVolume, i, volumeLabels.size()), 20 + i,
+                volumeLabels[i], player.sfxVolume == i);
+    rowLabel(sfxOutput, SfxOutputRow, "Output");
+    segment(sound, optionZone(sfxOutput, 0, 2), 30, "Current Output", !player.sfxSpeaker);
+    segment(sound, optionZone(sfxOutput, 1, 2), 31, "Built-in Speaker", player.sfxSpeaker);
+    for (int i = SfxRow; i <= SfxOutputRow; ++i)
+        rowDivider(sound, rowBox(i).y);
+
+    const auto lidRow = rowBox(LidCloseRow);
+    d.frame(lidRow, radius, p.card, p.border);
+    rowLabel(lidRow, LidCloseRow, "Lid Close");
+    segment(lidRow, optionZone(lidRow, 0, 2), 3, "Continue Playing", pocket);
+    segment(lidRow, optionZone(lidRow, 1, 2), 4, "Pause", !pocket);
+
+    if (mediaSupported()) {
+        const auto library = rowBox(LibraryScanRow);
+        d.frame(library, radius, p.card, p.border);
+        const Rect heading{library.x + 20, library.y, library.w - 40, settingsHeadingHeight};
+        d.label("Library", heading, Size::Sub, p.dim, Face::Display, Align::Left, true);
+        if (musicScan)
+            musicScan->drawStatus(d, heading);
+        const bool canScan = canScanMusic();
+        const bool canReview = musicRemovalPending() && !removingMissingFiles;
+        const bool focus = keypad && sheetSelection == LibraryScanRow;
+        const Rect actions{library.x, library.y + settingsHeadingHeight, library.w, settingsRowHeight};
+        if (focus && !canScan && !canReview)
+            focused = library;
+        segment(library, optionZone(actions, 0, 3, 0), quickScanOption, "Quick Scan", false,
+                canScan, focus && canScan && libraryScanFocus == 0);
+        segment(library, optionZone(actions, 1, 3, 0), fullScanOption, "Full Scan", false,
+                canScan, focus && canScan && libraryScanFocus == 1);
+        segment(library, optionZone(actions, 2, 3, 0), reviewMissingOption,
+                removingMissingFiles ? "Removing…" : "Review Missing", false, canReview, focus && canReview);
+        rowDivider(library, actions.y);
+    }
+
+    if (focused)
+        d.strokeRound(inset(*focused, 4), d.vfd() ? 2.f : 10.f, p.accent, 4);
+    d.unclip();
+    hitClip.reset();
+    if (settingsLimit > 0)
+        drawScrollbar(d, {railBox.x, settingsBox.y, railBox.w, settingsBox.h}, settingsScroll,
+                      settingsLimit, Action::SettingsRail, dotRailTicks);
+}
+
 void DeckUi::overlay(Draw& d)
 {
     const auto& p = d.p();
-    hits.erase(std::remove_if(hits.begin(), hits.end(), [](const Hit& h) { return h.box.y >= 76; }), hits.end());
+    hits.clear();
 
     if (sheet == Sheet::Car) {
-        hits.clear();
         const bool managed = carPlaySwitch != CarPlaySwitch::Unmanaged;
         const bool busy = carPlaySwitch == CarPlaySwitch::Busy;
         const bool openProjection = canOpenCarPlay();
@@ -2297,188 +2579,24 @@ void DeckUi::overlay(Draw& d)
         return;
     }
 
+    d.rect(fullPanel, color(0x08090c, 214));
     if (sheet == Sheet::MissingFiles) {
-        hits.clear();
-        d.rect(fullPanel, color(0x08090c, 214));
-        d.frame({62, 284, 900, 276}, d.vfd() ? 2 : 22, p.card, p.strong);
-        d.label("Missing Files", {88, 306, 760, 44}, Size::Title, p.text, Face::Display, Align::Left, true);
+        const auto card = centeredSheet(276);
+        const float top = card.y;
+        d.frame(card, d.vfd() ? 2 : 22, p.card, p.strong);
+        d.label("Missing Files", {88, top + 22, 760, 44}, Size::Title, p.text, Face::Display, Align::Left, true);
         const auto count = std::to_string(missingFileCount) +
                            (missingFileCount == 1 ? " file was not found." : " files were not found.");
-        d.label(count, {88, 366, 848, 36}, Size::Body, p.text, Face::Display, Align::Left, true);
-        d.label("Remove the missing entries from the index?", {88, 408, 848, 36}, Size::Body, p.dim);
-        button(d, {872, 310, 64, 64}, Action::Back, 0, "close", {}, false, false, 32, p.elevated);
-        button(d, {88, 466, 418, 68}, Action::Option, 0, {}, "Keep", sheetSelection == 0,
+        d.label(count, {88, top + 82, 848, 36}, Size::Body, p.text, Face::Display, Align::Left, true);
+        d.label("Remove the missing entries from the index?", {88, top + 124, 848, 36}, Size::Body, p.dim);
+        button(d, {872, top + 26, 64, 64}, Action::Back, 0, "close", {}, false, false, 32, p.elevated);
+        button(d, {88, top + 182, 418, 68}, Action::Option, 0, {}, "Keep", sheetSelection == 0,
                false, 32, p.elevated, p.text, 32, 14, false, Size::Body);
-        button(d, {518, 466, 418, 68}, Action::Option, 1, {}, "Remove", sheetSelection == 1,
+        button(d, {518, top + 182, 418, 68}, Action::Option, 1, {}, "Remove", sheetSelection == 1,
                false, 32, p.elevated, p.danger, 32, 14, false, Size::Body);
         return;
     }
 
-    if (sheet == Sheet::Settings) {
-        d.rect({0, 76, 1024, 692}, p.bg);
-        d.frame({16, 92, 992, 88}, d.vfd() ? 2 : 16, p.card, p.strong);
-        button(d, {30, 102, 68, 68}, Action::Back, 0, "back", {}, false, false, 32, p.elevated);
-        const std::string_view settingsHeading = "Deck Settings";
-        const auto titleW = d.textWidth(settingsHeading, Size::Title, Face::Display, true);
-        d.label(settingsHeading, {114, 92, titleW + 8, 88}, Size::Title, p.text, Face::Display, Align::Left, true);
-        if (carPlayAvailable)
-            button(d, {802, 102, 192, 68}, Action::CarSettings, 0, "carplay", "Car",
-                   sheetSelection == carSettingsHeaderRow, false, 32, p.elevated, p.text, 0);
-
-        settingsBox = {12, 192, 924, 560};
-        settingsLimit = std::max(0.f, 4.f + settingsContentHeight() + 16.f - settingsBox.h);
-        settingsScroll = std::clamp(settingsScroll, 0.f, settingsLimit);
-        settingsScrollTarget = std::clamp(settingsScrollTarget, 0.f, settingsLimit);
-        const float sy = 196.f - even(settingsScroll);
-
-        d.clip(settingsBox);
-        hitClip = settingsBox;
-
-        const auto card = [&](Rect box, std::string_view heading, int row, std::string_view rightInfo = {}) {
-            const bool focus = keypad && sheetSelection == row;
-            if (focus)
-                d.strokeRound(inset(box, -4), d.vfd() ? 6 : 20, p.soft, 4);
-            d.frame(box, d.vfd() ? 2 : 16, p.card, focus ? p.accent : p.border, focus ? 4 : 2);
-            const float infoW = rightInfo.empty() ? 0 : even(d.textWidth(rightInfo, Size::Body, Face::Mono, true) + 2);
-            const float infoRight = box.x + box.w - 22;
-            d.label(heading, {box.x + 22, box.y + 14, box.w - 60 - infoW, 30},
-                    Size::Body, p.dim, Face::Mono, Align::Left, true);
-            if (!rightInfo.empty())
-                d.label(rightInfo, {infoRight - infoW, box.y + 14, infoW, 30},
-                        Size::Body, p.accent, Face::Mono, Align::Right, true);
-        };
-        const auto segment = [&](Rect box, int option, std::string_view label, bool selected,
-                                 std::optional<Color> swatch = std::nullopt, bool subFocused = false, bool enabled = true) {
-            if (enabled)
-                hit(box, Action::Option, option);
-            const float amt = activePressAmount(Action::Option, option, box);
-            if (amt > .01f)
-                box = inset(box, even(amt * 3));
-            if (subFocused)
-                d.strokeRound(inset(box, -3), d.vfd() ? 4 : 16, p.soft, 3);
-            const Color stroke = subFocused ? (selected ? p.text : p.accent) : (selected ? p.accent : p.strong);
-            d.frame(box, d.vfd() ? 2 : 14, selected ? p.accent : p.elevated, stroke, subFocused ? 4 : 2);
-            const Color ink = !enabled ? p.muted : selected ? p.accentInk : p.text;
-            if (swatch) {
-                const float tw = d.textWidth(label, Size::Body, Face::Mono, true);
-                const float dotX = box.x + even((box.w - (20 + 10 + tw)) / 2) + 10;
-                const float dotY = box.y + even(box.h / 2);
-                d.circle(dotX, dotY, 10, selected ? p.accentInk : p.strong);
-                d.circle(dotX, dotY, 8, *swatch);
-                d.label(label, {dotX + 18, box.y, tw + 8, box.h}, Size::Body, ink, Face::Mono, Align::Left, true);
-            } else {
-                d.label(label, box, Size::Body, ink, Face::Mono, Align::Center, true);
-            }
-        };
-
-        const Rect bBox{16, sy, 916, firstSettingsRowHeight};
-        card(bBox, "SCREEN BRIGHTNESS", BrightnessRow);
-        d.frame({38, sy + 58, 872, 24}, d.vfd() ? 2 : 12, p.bg, p.strong);
-        for (int i = 0; i < 7; ++i) {
-            const float x = 58 + even(i * 832 / 6.f);
-            d.round({x - 2, sy + 92, 4, 12}, 2, p.strong);
-            d.label(std::to_string(brightnessLevels[i]) + "%", {x - 30, sy + 110, 60, 26},
-                    Size::Sub, p.muted, Face::Mono, Align::Center, true);
-        }
-        const float thumb = 58 + even(brightnessStep() * 832 / 6.f);
-        d.frame({thumb - 22, sy + 48, 44, 44}, d.vfd() ? 2 : 12, p.accent, p.card);
-        hit({38, sy + 44, 872, 54}, Action::Brightness);
-
-        float cy = sy + settingsRowOffset(VisualThemeRow);
-        card({16, cy, 916, settingsRowHeight}, "VISUAL THEME", VisualThemeRow);
-        for (int i = 0; i < 3; ++i)
-            segment({38.f + i * 294.f, cy + 54, 284, 64}, i,
-                    themeNames[i], static_cast<int>(theme) == i);
-
-        cy = sy + settingsRowOffset(AccentRow);
-        card({16, cy, 916, settingsRowHeight}, "ACCENT COLOR", AccentRow);
-        const auto presets = accentPresets(theme);
-        const int curAcc = currentAccent();
-        for (int i = 0; i < 4; ++i)
-            segment({38.f + i * 220.f, cy + 54, 210, 64}, 10 + i,
-                    presets[i].name, curAcc == i, presets[i].swatch);
-
-        cy = sy + settingsRowOffset(WifiRow);
-        card({16, cy, 916, settingsRowHeight}, "WI-FI", WifiRow, wifiRadioLabel(wifiRadio));
-        const bool canSwitchWifi = wifiRadio != WifiRadioState::Unavailable;
-        constexpr std::array<float, 3> wifiLeft{38.f, 252.f, 706.f};
-        constexpr std::array<float, 3> wifiWidth{204.f, 444.f, 204.f};
-        for (int i = 0; i < static_cast<int>(wifiLabels.size()); ++i)
-            segment({wifiLeft[i], cy + 54, wifiWidth[i], 64}, firstWifiOption + i,
-                    wifiLabels[i], static_cast<int>(wifiMode) == i, std::nullopt, false, canSwitchWifi);
-
-        cy = sy + settingsRowOffset(TimeFormatRow);
-        card({16, cy, 916, settingsRowHeight}, "TIME FORMAT", TimeFormatRow);
-        segment({38, cy + 54, 430, 64}, 50, "12-Hour (12h)", !clock24h);
-        segment({480, cy + 54, 430, 64}, 51, "24-Hour (24h)", clock24h);
-
-#if DECKDS_ENABLE_SET_CLOCK
-        cy = sy + settingsRowOffset(SetClockRow);
-        const std::string clockStatus = clockString() + "  " +
-            std::string(clockOffsetMinutes == 0 ? "(AUTO)" : "(MANUAL)");
-        card({16, cy, 916, settingsRowHeight}, "SET CLOCK", SetClockRow, clockStatus);
-        const std::string_view clkLabels[5] = {
-            "-1 hr", "+1 hr",
-            "-1 min", "+1 min", "Sync"
-        };
-        float clkX = 38.f;
-        for (int i = 0; i < 5; ++i) {
-            const float bw = (i == 4) ? 152.f : 168.f;
-            const bool subFoc = keypad && sheetSelection == SetClockRow && clockBtnFocus == i;
-            segment({clkX, cy + 54, bw, 64}, 60 + i, clkLabels[i], i == 4 && clockOffsetMinutes == 0,
-                    std::nullopt, subFoc);
-            clkX += bw + 12.f;
-        }
-#endif
-
-        cy = sy + settingsRowOffset(SfxRow);
-        card({16, cy, 916, settingsRowHeight}, "UI SOUND FX", SfxRow);
-        segment({38, cy + 54, 430, 64}, 5, "SFX On", player.sfx);
-        segment({480, cy + 54, 430, 64}, 6, "Mute", !player.sfx);
-
-        cy = sy + settingsRowOffset(SfxVolumeRow);
-        card({16, cy, 916, settingsRowHeight}, "SOUND FX VOLUME", SfxVolumeRow);
-        const std::string_view volLabels[3] = {"Low", "Mid", "High"};
-        for (int i = 0; i < 3; ++i)
-            segment({38.f + i * 294.f, cy + 54, 284, 64}, 20 + i, volLabels[i], player.sfxVolume == i);
-
-        cy = sy + settingsRowOffset(SfxOutputRow);
-        card({16, cy, 916, settingsRowHeight}, "SOUND FX PLAY THROUGH", SfxOutputRow);
-        segment({38, cy + 54, 430, 64}, 30, "Current Output", !player.sfxSpeaker);
-        segment({480, cy + 54, 430, 64}, 31, "Built-in Speaker", player.sfxSpeaker);
-
-        cy = sy + settingsRowOffset(LidCloseRow);
-        card({16, cy, 916, settingsRowHeight}, "LID CLOSE (HALL)", LidCloseRow);
-        segment({38, cy + 54, 430, 64}, 3, "Continue Playing", pocket);
-        segment({480, cy + 54, 430, 64}, 4, "Pause", !pocket);
-
-        if (mediaSupported()) {
-            cy = sy + settingsRowOffset(LibraryScanRow);
-            card({16, cy, 916, settingsRowHeight}, "MUSIC LIBRARY", LibraryScanRow);
-            if (musicScan) {
-                musicScan->draw(d, {38, cy + 45, 872, 85}, Size::Body, Size::Sub);
-            } else {
-                const bool enabled = canScanMusic();
-                const bool focus = enabled && keypad && sheetSelection == LibraryScanRow;
-                segment({38, cy + 54, 284, 64}, quickScanOption, "Quick Scan", false,
-                        std::nullopt, focus && libraryScanFocus == 0, enabled);
-                segment({332, cy + 54, 284, 64}, fullScanOption, "Full Scan", false,
-                        std::nullopt, focus && libraryScanFocus == 1, enabled);
-                const bool canReview = musicRemovalPending() && !removingMissingFiles;
-                const std::string_view label = removingMissingFiles ? "Removing…" : canReview ? "Review Missing" : "Sync";
-                segment({626, cy + 54, 284, 64}, reviewMissingOption, label, false, std::nullopt,
-                        canReview && keypad && sheetSelection == LibraryScanRow, canReview);
-            }
-        }
-        d.unclip();
-        hitClip.reset();
-
-        const Rect sRail{railBox.x, 192, railBox.w, 560};
-        drawScrollbar(d, sRail, settingsScroll, settingsLimit, Action::SettingsRail, dotRailTicks);
-        return;
-    }
-
-    d.rect({0, 76, 1024, 692}, color(0x08090c, 214));
     if (sheet == Sheet::Output) {
         audioOutputUi(d);
         return;
@@ -2487,11 +2605,31 @@ void DeckUi::overlay(Draw& d)
                        ? &player.tracks[contextTrack] : nullptr;
     const auto items = options();
 
+    if (sheet == Sheet::Track) {
+        const int rows = (static_cast<int>(items.size()) + 1) / 2;
+        const auto card = centeredSheet(124.f + rows * sheetOptionPitch);
+        const float top = card.y;
+        const float radius = d.vfd() ? 2.f : 22.f;
+        d.frame(card, radius, p.card, p.border);
+        const auto header = sheetHeader(d, card, radius);
+        if (track) {
+            d.label(track->title, {88, top + 18, header.w - 48.f, 36}, Size::Body,
+                    p.text, Face::Display, Align::Left, true, true);
+            const std::string subtitle = std::string(track->artist) + " — " + std::string(track->album);
+            d.label(subtitle, {88, top + 56, header.w - 48.f, 28}, Size::Sub,
+                    p.dim, Face::Mono, Align::Left, false, true);
+        }
+        constexpr float width = 414.f;
+        for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+            const Rect box{92.f + (i % 2) * (width + 12.f), top + 110.f + (i / 2) * sheetOptionPitch, width, 78};
+            sheetOption(d, box, items[i], i, keypad && sheetSelection == i);
+        }
+        return;
+    }
+
     if (sheet == Sheet::Order) {
         const int fieldRows = (static_cast<int>(items.size()) + 1) / 2;
-        const float height = 124.f + fieldRows * sheetOptionPitch;
-        const float top = 76.f + even((692.f - height) / 2);
-        const Rect card{62, top, 900, height};
+        const auto card = centeredSheet(124.f + fieldRows * sheetOptionPitch);
         const float radius = d.vfd() ? 2.f : 22.f;
         d.frame(card, radius, p.card, p.border);
         const auto header = sheetHeader(d, card, radius);
@@ -2504,7 +2642,7 @@ void DeckUi::overlay(Draw& d)
 
         constexpr float w = 414.f;
         for (int i = 0; i < static_cast<int>(items.size()); ++i) {
-            const Rect box{92.f + (i % 2) * (w + 12.f), top + 110.f + (i / 2) * sheetOptionPitch, w, 78};
+            const Rect box{92.f + (i % 2) * (w + 12.f), card.y + 110.f + (i / 2) * sheetOptionPitch, w, 78};
             sheetOption(d, box, items[i], i, keypad && sheetSelection == i);
         }
         return;
@@ -2514,9 +2652,8 @@ void DeckUi::overlay(Draw& d)
         const bool typing = input == Input::Playlist;
         const int maxVisibleRows = typing ? 2 : 4;
         const int shownRows = std::min(maxVisibleRows, static_cast<int>(items.size()));
-        const float height = typing ? 378.f : 204.f + shownRows * sheetOptionPitch;
-        const float top = typing ? 84.f : 76.f + even((692.f - height) / 2);
-        const Rect card{62, top, 900, height};
+        const auto card = typing ? Rect{62, 84, 900, 378} : centeredSheet(204.f + shownRows * sheetOptionPitch);
+        const float top = card.y;
         const float radius = d.vfd() ? 2.f : 22.f;
         d.frame(card, radius, p.card, p.border);
         const auto header = sheetHeader(d, card, radius);
@@ -2539,7 +2676,7 @@ void DeckUi::overlay(Draw& d)
         d.unclip();
         hitClip.reset();
 
-        const float inputY = top + height - 82.f;
+        const float inputY = top + card.h - 82.f;
         const Rect inputBox{92, inputY, 692, 62};
         const bool inputFocus = typing || (keypad && sheetSelection == static_cast<int>(items.size()));
         sheetControl(d, inputBox, Action::NewPlaylist, 1, inputFocus);
@@ -2556,36 +2693,21 @@ void DeckUi::overlay(Draw& d)
         return;
     }
 
-    const bool info = sheet == Sheet::Info;
-    const int count = (static_cast<int>(items.size()) + 1) / 2;
-    const float height = info ? 612.f : std::min(620.f, 124.f + count * sheetOptionPitch);
-    const float top = 76.f + even((692.f - height) / 2);
-    const Rect card{62, top, 900, height};
-    const float radius = d.vfd() ? 2.f : 22.f;
-    d.frame(card, radius, p.card, p.border);
-    const auto header = sheetHeader(d, card, radius);
-    const float headingX = 88.f;
-    const float headingRight = header.x + header.w - 24.f;
-    if (info) {
-        float x = headingX;
+    if (sheet == Sheet::Info) {
+        const auto card = centeredSheet(612.f);
+        const float radius = d.vfd() ? 2.f : 22.f;
+        d.frame(card, radius, p.card, p.border);
+        const auto header = sheetHeader(d, card, radius);
+        const float titleX = 88.f + (track ? header.h : 0.f);
         if (track) {
             d.art(track, {header.x, header.y, header.h, header.h}, radius - 2, false, ArtCorners::Left);
             d.rect({header.x + header.h, header.y, 2, header.h}, p.border);
-            x += header.h;
         }
-        d.label("Get Info", {x, header.y, headingRight - x, header.h},
+        d.label("Get Info", {titleX, header.y, header.x + header.w - 24.f - titleX, header.h},
                 Size::Title, p.text, Face::Display, Align::Left, true);
-    } else if (track) {
-        d.label(track->title, {headingX, top + 18, headingRight - headingX, 36},
-                Size::Body, p.text, Face::Display, Align::Left, true, true);
-        const std::string sub = std::string(track->artist) + " — " + std::string(track->album);
-        d.label(sub, {headingX, top + 56, headingRight - headingX, 28}, Size::Sub,
-                p.dim, Face::Mono, Align::Left, false, true);
-    }
-
-    if (info) {
         if (!track)
             return;
+
         struct InfoRow { std::string_view label; std::string value; bool full; bool mono; bool wrap = false; };
         char sizeBuf[32];
         std::snprintf(sizeBuf, sizeof(sizeBuf), "%.1f MB", static_cast<double>(track->bytes) / (1024.0 * 1024.0));
@@ -2671,16 +2793,6 @@ void DeckUi::overlay(Draw& d)
             }
         }
         d.unclip();
-    } else {
-        constexpr float w = 414.f;
-        const float baseY = top + 110.f;
-        for (int i = 0; i < static_cast<int>(items.size()); ++i) {
-            const float y = baseY + (i / 2) * sheetOptionPitch;
-            if (y + 78.f > top + height - 16.f)
-                break;
-            const Rect box{92.f + (i % 2) * (w + 12.f), y, w, 78.f};
-            sheetOption(d, box, items[i], i, keypad && sheetSelection == i);
-        }
     }
 }
 
@@ -2881,12 +2993,13 @@ void DeckUi::keepSelectedVisible()
 void DeckUi::keepSettingsVisible()
 {
     const int row = std::clamp(sheetSelection, 0, lastSettingsRow());
-    const float topY = settingsRowOffset(row);
-    const float botY = topY + (row == BrightnessRow ? firstSettingsRowHeight : settingsRowHeight) + 16.f;
+    const float rowY = settingsRowOffset(row);
+    const float topY = row == BrightnessRow ? 0.f : rowY;
+    const float botY = rowY + settingsHeightForRow(row) + 8.f;
     const float viewH = settingsBox.h;
-    settingsLimit = std::max(0.f, 4.f + settingsContentHeight() + 16.f - viewH);
+    settingsLimit = std::max(0.f, settingsContentHeight() + 8.f - viewH);
     if (topY < settingsScrollTarget)
-        targetSettingsScroll(std::max(0.f, topY - 4.f));
+        targetSettingsScroll(topY);
     else if (botY > settingsScrollTarget + viewH)
         targetSettingsScroll(botY - viewH);
 }
@@ -2927,7 +3040,8 @@ void DeckUi::scrubOutputRail(float y)
 void DeckUi::scrubPosition(Action which, float x)
 {
     if (which == Action::Brightness) {
-        activate(Action::Brightness, static_cast<int>(std::lround((x - 58) * 6 / 832)));
+        const float step = (x - brightnessTrackLeft) * (std::size(brightnessLevels) - 1) / brightnessTrackWidth;
+        activate(Action::Brightness, static_cast<int>(std::lround(step)));
     } else if (which == Action::Scrub) {
         player.seek((x - deckWave.x) / deckWave.w);
     } else {
@@ -3254,10 +3368,22 @@ void DeckUi::openAlbum(int index)
 
 void DeckUi::openSheet(Sheet next)
 {
+    const auto previous = sheet;
     if (sheet == Sheet::Output && next != Sheet::Output && !bluetooth.busy())
         bluetooth.cancel();
     if (next != sheet && (sheet == Sheet::Settings || sheet == Sheet::Car))
         settingsSyncRequested = true;
+    if (next != previous) {
+        if (previous == Sheet::None)
+            cancelInput();
+        hits.clear();
+    }
+    if (next == Sheet::Settings && previous == Sheet::None) {
+        settingsReturnKeypad = keypad;
+        targetSettingsScroll(0.f, false);
+    } else if (next == Sheet::None && settingsReturnKeypad) {
+        keypad = *std::exchange(settingsReturnKeypad, std::nullopt);
+    }
     armedBluetoothDevice.clear();
     sheet = next;
     sheetListScroll = 0;
@@ -3274,6 +3400,8 @@ void DeckUi::openSheet(Sheet next)
                 sheetSelection = firstBluetoothRow + static_cast<int>(active - devices.begin());
         }
         revealAudioOutputRow();
+    } else if (next == Sheet::Settings) {
+        sheetSelection = previous == Sheet::Car && carPlayAvailable ? carSettingsHeaderRow : BrightnessRow;
     } else if (next == Sheet::Order) {
         const auto specs = sortSpecsFor(tab);
         sheetSelection = 0;
@@ -3334,7 +3462,7 @@ void DeckUi::closeInput(bool doConfirm)
             ++player.catalogRevision;
             playlistName.clear();
             if (contextTrack < 0)
-                sheet = Sheet::None;
+                openSheet(Sheet::None);
         }
         input = Input::None;
         rowsValid = false;
@@ -3349,6 +3477,10 @@ void DeckUi::closeInput(bool doConfirm)
 
 void DeckUi::back()
 {
+    if (sheet == Sheet::Settings) {
+        openSheet(Sheet::None);
+        return;
+    }
     if (tabContent != TabContent::Ready)
         return;
     rowsValid = false;
@@ -3610,8 +3742,7 @@ void DeckUi::activate(Action action, int data)
                 cancelInput();
                 sheetBeforeMissingFiles = sheet;
                 selectionBeforeMissingFiles = sheetSelection;
-                sheet = Sheet::MissingFiles;
-                sheetSelection = 0;
+                openSheet(Sheet::MissingFiles);
 #if DECKDS_ENABLE_SET_CLOCK
             } else if (data >= 60 && data <= 64) {
                 clockBtnFocus = data - 60;
@@ -3721,7 +3852,7 @@ void DeckUi::activate(Action action, int data)
                 player.repeat = (player.repeat + 1) % 3;
                 break;
             }
-            sheet = Sheet::None;
+            openSheet(Sheet::None);
             break;
         }
         default: break;
@@ -4146,6 +4277,64 @@ void DeckUi::scrubCarVolume(int channel, float x)
     carPlayVolume[channel] = std::clamp(static_cast<int>(std::lround((x - carVolumeLeft) * 100.f / carVolumeWidth)), 0, 100);
 }
 
+std::optional<std::pair<DeckUi::Action, int>> DeckUi::settingsAction(SDL_Keycode value) const
+{
+    const bool activateChoice = confirm(value);
+    if (!activateChoice && value != SDLK_LEFT && value != SDLK_RIGHT)
+        return std::nullopt;
+
+    const int delta = value == SDLK_LEFT ? -1 : 1;
+    const auto option = [](int data) { return std::pair{Action::Option, data}; };
+    switch (sheetSelection) {
+    case carSettingsHeaderRow:
+        if (activateChoice && carPlayAvailable)
+            return std::pair{Action::CarSettings, 0};
+        break;
+    case BrightnessRow:
+        if (!activateChoice)
+            return std::pair{Action::Brightness, brightnessStep() + delta};
+        break;
+    case VisualThemeRow:
+        return option((static_cast<int>(theme) + delta + 3) % 3);
+    case AccentRow:
+        return option(10 + (currentAccent() + delta + 4) % 4);
+    case TimeFormatRow:
+        return option((activateChoice ? !clock24h : delta > 0) ? 51 : 50);
+#if DECKDS_ENABLE_SET_CLOCK
+    case SetClockRow:
+        if (activateChoice)
+            return option(60 + clockBtnFocus);
+        break;
+#endif
+    case WifiRow:
+        if (wifiRadio != WifiRadioState::Unavailable) {
+            const int current = static_cast<int>(wifiMode);
+            const int count = static_cast<int>(wifiLabels.size());
+            const int next = activateChoice ? (current + 1) % count : std::clamp(current + delta, 0, count - 1);
+            return option(firstWifiOption + next);
+        }
+        break;
+    case SfxRow:
+        return option((activateChoice ? !player.sfx : delta < 0) ? 5 : 6);
+    case SfxVolumeRow:
+        return option(20 + (activateChoice ? (player.sfxVolume + 1) % 3
+                                           : std::clamp(player.sfxVolume + delta, 0, 2)));
+    case SfxOutputRow:
+        return option((activateChoice ? !player.sfxSpeaker : delta > 0) ? 31 : 30);
+    case LidCloseRow:
+        return option((activateChoice ? !pocket : delta < 0) ? 3 : 4);
+    case LibraryScanRow:
+        if (activateChoice) {
+            if (musicRemovalPending() && !removingMissingFiles)
+                return option(reviewMissingOption);
+            if (canScanMusic())
+                return option(quickScanOption + libraryScanFocus);
+        }
+        break;
+    }
+    return std::nullopt;
+}
+
 void DeckUi::sheetKey(SDL_Keycode value)
 {
     if (sheet == Sheet::Car) {
@@ -4188,65 +4377,24 @@ void DeckUi::sheetKey(SDL_Keycode value)
     }
     if (sheet == Sheet::Settings) {
         if (value == SDLK_UP || value == SDLK_DOWN) {
-            const int first = carPlayAvailable ? carSettingsHeaderRow : 0;
+            const int first = carPlayAvailable ? carSettingsHeaderRow : BrightnessRow;
             const int next = std::clamp(sheetSelection + (value == SDLK_UP ? -1 : 1), first, lastSettingsRow());
-            if (next == sheetSelection) player.chime("bump");
+            if (next == sheetSelection)
+                player.chime("bump");
             sheetSelection = next;
             keepSettingsVisible();
-            return;
-        }
-        if (sheetSelection == carSettingsHeaderRow) {
-            if (confirm(value))
-                activate(Action::CarSettings, 0);
-            return;
-        }
-        if (value == SDLK_LEFT || value == SDLK_RIGHT || confirm(value)) {
+        } else if (value == SDLK_LEFT || value == SDLK_RIGHT) {
             const int delta = value == SDLK_LEFT ? -1 : 1;
-            if (sheetSelection == BrightnessRow && !confirm(value)) {
-                const int prev = brightnessStep();
-                activate(Action::Brightness, prev + delta);
-                if (brightnessStep() == prev) player.chime("bump");
-            } else if (sheetSelection == TimeFormatRow) {
-                activate(Action::Option, confirm(value) ? (clock24h ? 50 : 51) : (delta < 0 ? 50 : 51));
 #if DECKDS_ENABLE_SET_CLOCK
-            } else if (sheetSelection == SetClockRow) {
-                if (confirm(value)) {
-                    activate(Action::Option, 60 + std::clamp(clockBtnFocus, 0, 4));
-                } else {
-                    const int next = std::clamp(clockBtnFocus + delta, 0, 4);
-                    if (next == clockBtnFocus) player.chime("bump");
-                    clockBtnFocus = next;
-                }
-#endif
-            } else if (sheetSelection == VisualThemeRow) {
-                const int next = (static_cast<int>(theme) + delta + 3) % 3;
-                activate(Action::Option, next);
-            } else if (sheetSelection == AccentRow) {
-                const int cur = currentAccent();
-                activate(Action::Option, 10 + (cur + delta + 4) % 4);
-            } else if (sheetSelection == WifiRow && wifiRadio != WifiRadioState::Unavailable) {
-                const int current = static_cast<int>(wifiMode);
-                const int count = static_cast<int>(wifiLabels.size());
-                const int next = confirm(value) ? (current + 1) % count : std::clamp(current + delta, 0, count - 1);
-                activate(Action::Option, firstWifiOption + next);
-            } else if (sheetSelection == SfxRow) {
-                activate(Action::Option, confirm(value) ? (player.sfx ? 6 : 5) : (delta < 0 ? 5 : 6));
-            } else if (sheetSelection == SfxVolumeRow) {
-                const int next = confirm(value) ? ((player.sfxVolume + 1) % 3)
-                                                : std::clamp(player.sfxVolume + delta, 0, 2);
-                activate(Action::Option, 20 + next);
-            } else if (sheetSelection == SfxOutputRow) {
-                activate(Action::Option, confirm(value) ? (player.sfxSpeaker ? 30 : 31) : (delta < 0 ? 30 : 31));
-            } else if (sheetSelection == LidCloseRow) {
-                activate(Action::Option, confirm(value) ? (pocket ? 4 : 3) : (delta < 0 ? 3 : 4));
-            } else if (sheetSelection == LibraryScanRow) {
-                if (confirm(value)) {
-                    const int option = musicRemovalPending() ? reviewMissingOption : quickScanOption + libraryScanFocus;
-                    activate(Action::Option, option);
-                } else if (canScanMusic()) {
-                    libraryScanFocus = value == SDLK_LEFT ? 0 : 1;
-                }
+            if (sheetSelection == SetClockRow) {
+                const int next = std::clamp(clockBtnFocus + delta, 0, 4);
+                if (next == clockBtnFocus)
+                    player.chime("bump");
+                clockBtnFocus = next;
             }
+#endif
+            if (sheetSelection == LibraryScanRow && canScanMusic())
+                libraryScanFocus = std::clamp(libraryScanFocus + delta, 0, 1);
         }
         return;
     }
@@ -4363,13 +4511,17 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         beginTwoStep(voice, action, data, [this, action, data] { activate(action, data); });
     };
     const auto holdBack = [&](Action uiAction) {
-        beginTwoStep("back", uiAction, 0, [this, from = tab, editing = input, started = SDL_GetTicks()] {
+        beginTwoStep("back", uiAction, 0, [this, from = tab, shown = sheet, editing = input, started = SDL_GetTicks()] {
             if (tab != from || input != editing)
                 return;
-            if (from != Tab::Deck && SDL_GetTicks() - started >= backHoldMs)
+            if (shown == Sheet::Settings) {
+                if (sheet == shown)
+                    activate(Action::Back, 0);
+            } else if (from != Tab::Deck && SDL_GetTicks() - started >= backHoldMs) {
                 activate(Action::Tab, static_cast<int>(Tab::Deck));
-            else
+            } else {
                 activate(Action::Back, 0);
+            }
         });
     };
 
@@ -4479,6 +4631,19 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         }
         return;
     }
+    if (value == SDLK_S || value == SDLK_TAB) {
+        if (!repeated && (sheet == Sheet::None || sheet == Sheet::Settings)) {
+            const auto action = sheet == Sheet::Settings ? Action::Back : Action::Settings;
+            beginTwoStep(voiceFor(action), action, 0, [this, shown = sheet, from = tab, depth = details.size(), action] {
+                if (sheet != shown || tab != from || details.size() != depth || textInput())
+                    return;
+                activate(action, 0);
+                if (sheet == Sheet::Settings)
+                    keypad = true;
+            });
+        }
+        return;
+    }
     if (sheet == Sheet::MissingFiles) {
         if (removingMissingFiles || repeated)
             return;
@@ -4523,6 +4688,23 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         }
         return;
     }
+    if (sheet == Sheet::Settings) {
+        keypad = true;
+        if (const auto action = settingsAction(value)) {
+            if (!repeated) {
+                const auto [command, data] = *action;
+                beginTwoStep(voiceFor(command, data), command, data, [this, value, row = sheetSelection, action] {
+                    if (sheet == Sheet::Settings && sheetSelection == row && settingsAction(value) == action)
+                        activate(action->first, action->second);
+                });
+            }
+        } else if (value == SDLK_UP || value == SDLK_DOWN || value == SDLK_LEFT || value == SDLK_RIGHT) {
+            if (repeated) player.chime("tick");
+            else beginTwoStep({});
+            sheetKey(value);
+        }
+        return;
+    }
     if (sheet != Sheet::None) {
         keypad = true;
         if (sheet == Sheet::Output && value == SDLK_Y) {
@@ -4537,29 +4719,19 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
             }
             return;
         }
-        const bool isConfirm = confirm(value);
-        bool clockRow = false;
-#if DECKDS_ENABLE_SET_CLOCK
-        clockRow = sheet == Sheet::Settings && sheetSelection == SetClockRow;
-#endif
-        const bool libraryRow = sheet == Sheet::Settings && sheetSelection == LibraryScanRow;
-        const int libraryOption = musicRemovalPending() ? reviewMissingOption : quickScanOption + libraryScanFocus;
-        const bool adjustsSetting = sheet == Sheet::Settings && !clockRow && !libraryRow &&
-                                    (value == SDLK_LEFT || value == SDLK_RIGHT);
-        if (isConfirm || adjustsSetting) {
+        if (confirm(value)) {
             if (repeated)
                 return;
-            const int target = clockRow ? 60 + clockBtnFocus
-                                        : libraryRow ? libraryOption : sheetSelection;
-            const bool isStar = isConfirm && ((sheet == Sheet::Track && target >= 0 &&
+            const int target = sheetSelection;
+            const bool isStar = (sheet == Sheet::Track && target >= 0 &&
                 target < static_cast<int>(options().size()) && options()[target].id == OptStar) ||
-                (sheet == Sheet::Playlist && target == 0));
+                (sheet == Sheet::Playlist && target == 0);
             const auto voice = sheet == Sheet::Info ? std::string_view("back") : voiceFor(Action::Option, target);
             if (isStar)
                 player.chime("", false);
-            auto heldAction = isConfirm ? Action::Option : Action::None;
+            auto heldAction = Action::Option;
             int heldData = target;
-            if (isConfirm && sheet == Sheet::Playlist) {
+            if (sheet == Sheet::Playlist) {
                 const int listCount = static_cast<int>(player.playlists.size()) + 1;
                 if (target >= listCount) {
                     heldAction = target == listCount ? Action::NewPlaylist : Action::CreatePlaylist;
@@ -4567,11 +4739,8 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
                 }
             }
             beginTwoStep(isStar ? "NONE" : voice, heldAction, heldData,
-                         [this, value, shown = sheet, row = sheetSelection, clockRow, clockFocus = clockBtnFocus,
-                          libraryRow, libraryOption] {
-                const int currentLibraryOption = musicRemovalPending() ? reviewMissingOption : quickScanOption + libraryScanFocus;
-                if (sheet == shown && sheetSelection == row && (!clockRow || clockBtnFocus == clockFocus) &&
-                    (!libraryRow || currentLibraryOption == libraryOption))
+                         [this, value, shown = sheet, row = sheetSelection] {
+                if (sheet == shown && sheetSelection == row)
                     sheetKey(value);
             });
         } else {
@@ -4597,12 +4766,6 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         return;
     if (tabContent == TabContent::PrepareList)
         restoreTabList();
-    if (value == SDLK_S || value == SDLK_TAB) {
-        if (tab == Tab::Deck) holdAction({}, Action::Settings);
-        else if (tab == Tab::Playlists) holdAction({}, Action::NewPlaylist);
-        else if (tab != Tab::Queue) holdAction({}, Action::Order);
-        return;
-    }
     if (value == SDLK_Y && !repeated) {
         const Action action = tab == Tab::Deck ? Action::Context : Action::RowMenu;
         const int data = tab == Tab::Deck ? player.current : selection;
@@ -4688,7 +4851,7 @@ void DeckUi::answerMissingFiles(bool remove)
     if (remove) {
         removingMissingFiles = true;
         if (sheet == Sheet::MissingFiles) {
-            sheet = sheetBeforeMissingFiles;
+            openSheet(sheetBeforeMissingFiles);
             sheetSelection = selectionBeforeMissingFiles;
         }
     } else {
@@ -4699,7 +4862,7 @@ void DeckUi::answerMissingFiles(bool remove)
 void DeckUi::dismissMissingFiles()
 {
     if (sheet == Sheet::MissingFiles) {
-        sheet = sheetBeforeMissingFiles;
+        openSheet(sheetBeforeMissingFiles);
         sheetSelection = selectionBeforeMissingFiles;
         cancelInput();
     }

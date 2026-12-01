@@ -22,6 +22,7 @@ public:
         Uint64 started = SDL_GetTicks();
 
         void draw(Draw& draw, Rect area, Size titleSize, Size percentSize) const;
+        void drawStatus(Draw& draw, Rect area) const;
     };
     Theme theme = Theme::Obsidian;
     std::array<int, 3> themeAccents{0, 0, 0};
@@ -229,6 +230,7 @@ private:
 
     Sheet sheet = Sheet::None;
     bool settingsSyncRequested = false;
+    std::optional<bool> settingsReturnKeypad;
     bool carSettingsFromCarPlay = false;
     Sheet sheetBeforeMissingFiles = Sheet::None;
     size_t missingFileCount = 0;
@@ -267,7 +269,8 @@ private:
     int seekDirection = 0;
     float seekHold = 0;
     float analogX = 0, analogY = 0;
-    Rect listBox{}, settingsBox{12, 192, 924, 560}, sheetListBox{};
+    static constexpr Rect settingsBox{12, 88, 924, 664};
+    Rect listBox{}, sheetListBox{};
     float scroll = 0, scrollFrom = 0, scrollTarget = 0, scrollTime = 1, scrollLimit = 0;
     bool settleToolbarAfterWheel = false;
     float catalogRailLimit = 0, railToolbarHeight = 0;
@@ -298,6 +301,7 @@ private:
     void catalog(Draw& d);
     void keypadUi(Draw& d);
     void overlay(Draw& d);
+    void settingsUi(Draw& d);
     Rect sheetHeader(Draw& d, Rect card, float radius);
     void sheetControl(Draw& d, Rect box, Action action, int data, bool focus, bool active = false);
     void sheetOption(Draw& d, Rect box, const Option& item, int index, bool focus, bool showValue = true);
@@ -358,5 +362,6 @@ private:
     void back();
     void libraryKey(SDL_Keycode key);
     void sheetKey(SDL_Keycode key);
+    std::optional<std::pair<Action, int>> settingsAction(SDL_Keycode key) const;
     void eraseCharacter();
 };
