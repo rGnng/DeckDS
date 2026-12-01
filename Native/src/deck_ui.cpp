@@ -212,10 +212,8 @@ float expApproach(float current, float target, float dt, float duration)
     return std::abs(next - target) < .003f ? target : next;
 }
 
-void shadePressedZone(Draw& d, Rect zone, Rect interior, float radius, float amount)
+void fillCardZone(Draw& d, Rect zone, Rect interior, float radius, Color fill)
 {
-    if (amount <= 0.f)
-        return;
     SDL_Rect previous{};
     const bool clipped = SDL_RenderClipEnabled(d.renderer) && SDL_GetRenderClipRect(d.renderer, &previous);
     if (clipped) {
@@ -227,8 +225,14 @@ void shadePressedZone(Draw& d, Rect zone, Rect interior, float radius, float amo
         zone = visible;
     }
     d.clip(zone);
-    d.round(interior, radius, mix(d.p().card, d.p().raised, amount));
+    d.round(interior, radius, fill);
     SDL_SetRenderClipRect(d.renderer, clipped ? &previous : nullptr);
+}
+
+void shadePressedZone(Draw& d, Rect zone, Rect interior, float radius, float amount)
+{
+    if (amount > 0.f)
+        fillCardZone(d, zone, interior, radius, mix(d.p().card, d.p().raised, amount));
 }
 }
 
@@ -2052,8 +2056,7 @@ void DeckUi::audioOutputUi(Draw& d)
     const float longestUnpairLabel = std::max(d.textWidth(unpairLabel, Size::Sub, Face::Display, true),
                                               d.textWidth(unpairConfirm, Size::Sub, Face::Display, true));
     const float unpairMargin = trailingGlyphPadding + unpairHintSize + trailingGlyphGap;
-    const float unpairWidth = std::max(170.f, even((longestUnpairLabel + 2 * unpairMargin) /
-                                                  (1.f - buttonPressShrink)) + 2.f);
+    const float actionWidth = std::max(170.f, even(longestUnpairLabel + 2 * unpairMargin + 2.f));
     const Rect card{62, top, 900, height};
     const float radius = d.vfd() ? 2.f : 22.f;
     d.frame(card, radius, p.card, p.border);
@@ -2084,7 +2087,7 @@ void DeckUi::audioOutputUi(Draw& d)
     constexpr float listRight = 932.f;
     const Rect rail{listRight - railBox.w, listTop, railBox.w, visibleHeight};
     const float rowRight = sheetListLimit > 0 ? rail.x - 12.f : listRight;
-    const float actionRight = rowRight - 14.f;
+    const float rowRadius = d.vfd() ? 2.f : 16.f;
     sheetListBox = {86, listTop, rowRight + 6.f - 86.f, visibleHeight};
     d.clip(sheetListBox);
     hitClip = sheetListBox;
@@ -2094,6 +2097,7 @@ void DeckUi::audioOutputUi(Draw& d)
             continue;
         const auto* device = audioDevice(row);
         const auto deviceState = device ? bluetooth.stateFor(*device) : State::Idle;
+        const bool paired = device && device->paired;
         const bool active = player.outputReady() &&
                             (device ? usesBluetoothOutput(*device) : route != Route::Bluetooth);
         const bool selected = sheetSelection == row;
@@ -2102,27 +2106,39 @@ void DeckUi::audioOutputUi(Draw& d)
         const bool down = (pressed && pressed->action == Action::Option && pressed->data == row && !dragging)
                           || isUiHeld(Action::Option, row);
         const Rect box{92, y, rowRight - 92.f, 78};
+        const Rect action{rowRight - actionWidth, y, actionWidth, box.h};
+        const Rect primary{box.x, y, paired ? action.x - box.x : box.w, box.h};
+        const float edge = focus ? 4.f : 2.f;
+        const auto interior = inset(box, edge);
+        const float innerRadius = std::max(0.f, rowRadius - edge);
         if (focus)
-            d.strokeRound(inset(box, -4), d.vfd() ? 6 : 20, p.soft, 4);
-        d.frame(box, d.vfd() ? 2 : 16, down ? p.raised : p.elevated,
-                focus || down ? p.accent : p.strong, focus ? 4 : 2);
+            d.strokeRound(inset(box, -4), rowRadius + 4, p.soft, 4);
+        d.frame(box, rowRadius, p.card, focus || down ? p.accent : p.border, edge);
+        const float press = down ? 1.f : activePressAmount(Action::Option, row, primary);
+        shadePressedZone(d, primary, interior, innerRadius, press);
+        const auto divider = [&](float x) {
+            d.rect({x, interior.y, 2, interior.h}, p.border);
+        };
         const float cy = y + box.h / 2;
-        if (!device || device->paired) {
-            d.circle(124, cy, 12, active ? p.accent : p.muted);
-            d.circle(124, cy, 9, down ? p.raised : p.elevated);
-            if (active)
-                d.circle(124, cy, 5, p.accent);
-        }
         const auto label = device ? std::string_view(device->name) : "Built-in";
         const auto icon = device ? "bluetooth" : route == Route::Headphone ? "headphones" : "speaker";
-        d.icon(icon, {154, cy - 16, 32, 32}, active ? p.accent : p.dim, 32);
-        const float actionWidth = device && device->paired ? unpairWidth : 170.f;
+        const float leadingRight = box.x + box.h;
+        divider(leadingRight);
+        d.icon(icon, {box.x + (box.h - iconSize) / 2, cy - iconSize / 2, iconSize, iconSize},
+               active ? p.accent : p.dim);
+        if (active || !device || paired) {
+            const float markerX = leadingRight - 14;
+            const float markerY = y + box.h - 16;
+            d.circle(markerX, markerY, 5, active ? p.accent : p.muted);
+            if (!active)
+                d.circle(markerX, markerY, 3, mix(p.card, p.raised, press));
+        }
         const auto failure = deviceState == State::Failed ? "Connection failed"
                            : deviceState == State::UnpairFailed ? "Unpair failed"
                            : std::string_view{};
         const float failureWidth = failure.empty() ? 0.f : even(d.textWidth(failure, Size::Sub, Face::Display)) + 16.f;
-        const float labelRight = device ? actionRight - actionWidth - failureWidth - 16.f : rowRight - 26.f;
-        constexpr float labelX = 202.f;
+        const float labelRight = device ? action.x - failureWidth - 16.f : rowRight - 26.f;
+        const float labelX = leadingRight + 18.f;
         const auto codec = device && active ? outputVolume.bluetoothCodec(device->id) : std::string_view{};
         const std::string suffix = codec.empty() ? std::string{} : "(" + std::string(codec) + ")";
         const float suffixWidth = suffix.empty() ? 0.f : even(d.textWidth(suffix, Size::Sub, Face::Display) + 4);
@@ -2134,31 +2150,46 @@ void DeckUi::audioOutputUi(Draw& d)
             d.label(suffix, {labelX + textWidth + 8.f, y, suffixWidth, box.h}, Size::Sub, p.dim);
         }
         if (!failure.empty())
-            d.label(failure, {actionRight - actionWidth - failureWidth, y, failureWidth - 8.f, box.h},
+            d.label(failure, {action.x - failureWidth, y, failureWidth - 8.f, box.h},
                     Size::Sub, p.dim, Face::Display, Align::Right);
         if (!device) {
             const auto detail = state == State::Disconnecting ? "Switching…"
                               : state == State::DisconnectFailed ? "Switch failed"
                               : route == Route::Headphone ? "Headphone"
                               : route == Route::Speaker ? "Speaker" : "";
-            d.label(detail, {actionRight - actionWidth, y, actionWidth, box.h},
+            d.label(detail, {action.x - 16, y, action.w, box.h},
                     Size::Sub, p.dim, Face::Display, Align::Right);
         }
         if (!busy)
-            hit(box, Action::Option, row);
+            hit(primary, Action::Option, row);
+        if (!device)
+            continue;
+
         if (deviceState == State::Pairing || deviceState == State::Unpairing) {
             const auto progress = deviceState == State::Pairing ? "Connecting…"
                                                                : "Unpairing…";
-            d.label(progress, {actionRight - actionWidth, y, actionWidth, box.h},
-                    Size::Sub, p.dim, Face::Display, Align::Center, true);
-        } else if (device && device->paired) {
-            button(d, {actionRight - unpairWidth, y + 10, unpairWidth, 58}, Action::BluetoothUnpair, row,
-                   selected ? "keycap-y" : "", armed ? unpairConfirm : unpairLabel, false, false, unpairHintSize,
-                   armed ? p.danger : p.card, armed ? p.accentInk : p.dim, 0, 14, false, Size::Sub, Align::Right);
-        } else if (device) {
-            button(d, {actionRight - actionWidth, y + 10, actionWidth, 58}, Action::Option, row, {}, "Pair",
-                   false, false, 32, p.card, busy ? p.muted : p.text);
+            d.label(progress, action, Size::Sub, p.dim, Face::Display, Align::Center, true);
+        } else if (paired) {
+            if (!busy)
+                hit(action, Action::BluetoothUnpair, row);
+            const bool unpairDown = (pressed && pressed->action == Action::BluetoothUnpair &&
+                                     pressed->data == row && !dragging) || isUiHeld(Action::BluetoothUnpair, row);
+            const float unpairPress = unpairDown ? 1.f : activePressAmount(Action::BluetoothUnpair, row, action);
+            if (armed)
+                fillCardZone(d, action, interior, innerRadius, mix(p.danger, p.bg, .12f * unpairPress));
+            else
+                shadePressedZone(d, action, interior, innerRadius, unpairPress);
+            const auto ink = armed ? p.accentInk : busy ? p.muted : mix(p.dim, p.accent, unpairPress);
+            d.label(armed ? unpairConfirm : unpairLabel,
+                    {action.x + unpairMargin, y, action.w - 2 * unpairMargin, box.h},
+                    Size::Sub, ink, Face::Display, Align::Center, true);
+            if (selected)
+                d.icon("keycap-y", {rowRight - trailingGlyphPadding - unpairHintSize, cy - unpairHintSize / 2.f,
+                                    unpairHintSize, unpairHintSize}, ink, 0);
+        } else {
+            d.label("Pair", action, Size::Sub, busy ? p.muted : p.text, Face::Display, Align::Center, true);
         }
+        divider(action.x);
     }
     hitClip.reset();
     d.unclip();
