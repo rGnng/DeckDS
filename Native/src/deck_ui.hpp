@@ -198,6 +198,8 @@ private:
     float titleMarqueeTime = 0.f;
     std::optional<MediaWaveform> deckWaveform;
     float waveformLoadProgress = 1.f;
+    float deckPlayheadOpacity = 0.f;
+    float lastPlayheadProgress = 0.f;
     std::array<float, 6> tabWidths{260, 108, 108, 108, 108, 108};
     std::array<float, 6> tabStart = tabWidths;
     std::array<Rect, 6> tabRects{};

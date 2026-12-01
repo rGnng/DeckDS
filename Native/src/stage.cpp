@@ -532,7 +532,8 @@ void drawTopChrome(Draw& d, const Player& player, float titleOpacity, std::strin
 }
 
 void drawWaveform(Draw& d, const Player& player, const std::optional<MediaWaveform>& decoded,
-                  Rect r, float reveal, float loadReveal)
+                  Rect r, float bottomRadius, float reveal, float loadReveal, float playheadOpacity,
+                  float lastPlayheadProgress)
 {
     const auto& p = d.p();
     if (reveal <= 0.f)
@@ -545,8 +546,24 @@ void drawWaveform(Draw& d, const Player& player, const std::optional<MediaWavefo
     const float barsReveal = flat ? 0.f : std::min(reveal, loadReveal);
     const float played = r.w * player.progress();
     const float progressX = r.x + played;
-    constexpr float playheadWidth = 5.f;
-    const float playhead = std::clamp(progressX - playheadWidth / 2, r.x, r.x + r.w - playheadWidth);
+    const auto paintPlayhead = [&] {
+        if (playheadOpacity <= 0.f)
+            return;
+        constexpr float width = 5.f;
+        const float position = track ? progressX : r.x + r.w * lastPlayheadProgress;
+        const float x = std::clamp(position - width / 2, r.x, r.x + r.w - width);
+        const auto ink = alpha(p.text, playheadOpacity);
+        const float height = r.h * reveal;
+        const Rect cursor{x, center - height / 2, width, height};
+        if (bottomRadius > 0 && (cursor.x < r.x + bottomRadius ||
+                                 cursor.x + cursor.w > r.x + r.w - bottomRadius)) {
+            d.clip(cursor);
+            d.round({r.x, r.y - bottomRadius, r.w, r.h + bottomRadius}, bottomRadius, ink);
+            d.unclip();
+        } else {
+            d.rect(cursor, ink);
+        }
+    };
     const auto paintBaseline = [&] {
         const float opacity = flat ? 1.f : 1.f - loadReveal;
         if (opacity <= 0.f)
@@ -575,6 +592,8 @@ void drawWaveform(Draw& d, const Player& player, const std::optional<MediaWavefo
     };
     if (d.vfd()) {
         const int columns = static_cast<int>(r.w / 8), rows = static_cast<int>(r.h / 8);
+        const float gridX = r.x + (r.w - columns * 8) / 2;
+        const float gridY = r.y + (r.h - rows * 8) / 2;
         const auto firstVisibleRow = [rows](float fraction) {
             return std::min((rows - 1) / 2, static_cast<int>(std::ceil((1 - fraction) * rows / 2)));
         };
@@ -584,33 +603,32 @@ void drawWaveform(Draw& d, const Player& player, const std::optional<MediaWavefo
         const Color background = mix(p.bg, p.wave, .45f);
         for (int row = firstRow; row < rows - firstRow; ++row)
             for (int column = 0; column < columns; ++column)
-                d.rect({r.x + column * 8 + 1, r.y + row * 8 + 1, 6, 6}, background);
+                d.rect({gridX + column * 8 + 1, gridY + row * 8 + 1, 6, 6}, background);
         if (track) {
             paintBaseline();
             const auto paint = [&](Color ink, float right) {
                 for (int column = 0; column < columns; ++column) {
-                    const float x = r.x + column * 8 + 1;
+                    const float x = gridX + column * 8 + 1;
                     if (x >= right)
                         break;
                     const int source = column * static_cast<int>(wave.size()) / columns;
                     const float span = std::max(1.f, std::round(displayLevel(wave[source]) * rows * .46f));
                     for (int row = firstBarRow; row < rows - firstBarRow; ++row)
                         if (std::abs(row - middle) <= span)
-                            d.rect({x, r.y + row * 8 + 1, 6, 6}, ink);
+                            d.rect({x, gridY + row * 8 + 1, 6, 6}, ink);
                 }
             };
             if (barsReveal > 0.f) {
                 paint(mix(p.wave, p.muted, .45f), r.x + r.w);
                 paintPlayed(paint);
             }
-            for (int row = firstRow; row < rows - firstRow; ++row) {
-                d.rect({playhead, r.y + row * 8 + 1, playheadWidth, 6}, p.text);
-            }
         }
+        paintPlayhead();
         return;
     }
     if (!track) {
         d.rect({r.x, center - 1, r.w, 2}, p.border);
+        paintPlayhead();
         return;
     }
 
@@ -632,6 +650,5 @@ void drawWaveform(Draw& d, const Player& player, const std::optional<MediaWavefo
         paint(p.wave, r.x + r.w);
         paintPlayed(paint);
     }
-    const float playheadH = (r.h - 8) * reveal;
-    d.rect({playhead, center - playheadH / 2, playheadWidth, playheadH}, p.text);
+    paintPlayhead();
 }

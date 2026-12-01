@@ -65,6 +65,7 @@ constexpr Uint64 backHoldMs = 500;
 constexpr float queueLabelHold = .500f;
 constexpr float queueLabelFlip = .120f;
 constexpr float stageFadeSeconds = .060f;
+constexpr float playheadFadeSeconds = .120f;
 constexpr float progressPhaseSeconds = .080f;
 constexpr float catalogTop = 92.f;
 constexpr float catalogBottom = 752.f;
@@ -399,6 +400,10 @@ void DeckUi::update(double dt)
     }
     if (const auto removedIndex = player.update())
         followQueuePlaybackChange(*removedIndex);
+    const bool scrubbing = pressed && pressed->action == Action::Scrub && player.track();
+    const bool showPlayhead = player.playing || scrubbing;
+    const float playheadStep = step / playheadFadeSeconds;
+    deckPlayheadOpacity = std::clamp(deckPlayheadOpacity + (showPlayhead ? playheadStep : -playheadStep), 0.f, 1.f);
     const auto deviceCount = bluetooth.devices().size();
     bluetooth.update(dt);
     if (refreshBluetooth && !bluetooth.busy() &&
@@ -447,6 +452,8 @@ void DeckUi::update(double dt)
 
     const float progressStep = step / progressPhaseSeconds;
     const auto* track = player.track();
+    if (track)
+        lastPlayheadProgress = player.progress();
     const bool local = track && !track->path.empty();
     const std::string_view waveformKey = !track ? std::string_view{} : local ? track->visualKey : track->id;
     const bool waveformChanged = waveformKey != waveformTrackKey;
@@ -910,10 +917,9 @@ void DeckUi::transport(Draw& d)
     d.unclip();
     d.rect({cardInterior.x, deckWave.y, cardInterior.w, frameEdge}, p.border);
 
-    auto signalArea = inset(deckWave, frameEdge);
-    signalArea.h -= interiorRadius;
-    drawWaveform(d, player, deckWaveform, signalArea, smooth(deckProgressTransition - 1.f),
-                 smooth(waveformLoadProgress));
+    const auto signalArea = inset(deckWave, frameEdge);
+    drawWaveform(d, player, deckWaveform, signalArea, interiorRadius, smooth(deckProgressTransition - 1.f),
+                 smooth(waveformLoadProgress), deckPlayheadOpacity, lastPlayheadProgress);
     hit(deckWave, Action::Scrub);
 
     button(d, {16, 348, 172, 172}, Action::Previous, 0, "prev", {}, false, false, 48,
@@ -4900,6 +4906,8 @@ void DeckUi::configureSnapshot(int preset)
     settingsScroll = settingsScrollTarget = 0.f;
     settingsScrollTime = 1.f;
     player.playing = false;
+    deckPlayheadOpacity = 0.f;
+    lastPlayheadProgress = 0.f;
     player.seconds = 0.0;
     theme = Theme::Obsidian;
     clock24h = true;
