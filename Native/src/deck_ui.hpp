@@ -221,6 +221,8 @@ private:
     double powerTime = 0;
     SDL_Keycode heldVolumeKey = SDLK_UNKNOWN;
     Uint64 nextVolumeStep = 0;
+    SDL_Keycode heldListDirection = SDLK_UNKNOWN;
+    Uint64 nextListStep = 0;
     SortField sortField = SortField::Added;
     bool ascending = false;
     std::array<SortField, 6> sortFields{

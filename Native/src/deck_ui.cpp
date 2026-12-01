@@ -62,6 +62,8 @@ constexpr float railThumbHeight = railBox.w;
 constexpr float railThumbCenterInset = railThumbHeight / 2;
 constexpr int keyColumns = 10;
 constexpr Uint64 backHoldMs = 500;
+constexpr Uint64 listRepeatDelayMs = 250;
+constexpr Uint64 listRepeatIntervalMs = 75;
 constexpr float queueLabelHold = .500f;
 constexpr float queueLabelFlip = .120f;
 constexpr float stageFadeSeconds = .060f;
@@ -213,6 +215,11 @@ std::vector<int> randomOrder(std::vector<int> ids)
 bool confirm(SDL_Keycode key)
 {
     return key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_Z;
+}
+
+bool listDirection(SDL_Keycode key)
+{
+    return key == SDLK_UP || key == SDLK_DOWN || key == SDLK_LEFT || key == SDLK_RIGHT;
 }
 
 float expApproach(float current, float target, float dt, float duration)
@@ -410,6 +417,21 @@ void DeckUi::update(double dt)
         } else if (const auto now = SDL_GetTicks(); now >= nextVolumeStep) {
             adjustVolume(heldVolumeKey == SDLK_UP ? 5 : -5);
             nextVolumeStep = now + 75;
+        }
+    }
+    if (nextListStep != 0) {
+        if (tab == Tab::Deck || tabContent != TabContent::Ready || sheet != Sheet::None ||
+            displaysOff() || showKeys || textInput() || !keypad) {
+            nextListStep = 0;
+        } else if (const auto now = SDL_GetTicks(); now >= nextListStep) {
+            const auto focus = std::tuple{selection, toolFocus, toolSelection};
+            libraryKey(heldListDirection);
+            if (focus == std::tuple{selection, toolFocus, toolSelection}) {
+                nextListStep = 0;
+            } else {
+                player.chime("tick");
+                nextListStep = now + listRepeatIntervalMs;
+            }
         }
     }
     if (const auto removedIndex = player.update())
@@ -3134,6 +3156,7 @@ void DeckUi::setTab(int index, bool deferList)
         player.chime("bump");
         return;
     }
+    nextListStep = 0;
     rememberRootPosition(deferList);
     marqueeRow = touchSelectedTrack = -1;
     if (index != old) {
@@ -3221,6 +3244,7 @@ void DeckUi::selectRow(int index)
             player.shuffle = false;
         player.playFrom(std::move(order), playIdx);
     } else {
+        nextListStep = 0;
         rememberRootPosition();
         details.push_back({row, catalogPosition()});
         railToolbarHeight = 0.f;
@@ -3435,6 +3459,7 @@ bool DeckUi::takeSettingsSyncRequest()
 
 void DeckUi::openInput(Input field)
 {
+    nextListStep = 0;
     if (field == Input::Search)
         rememberRootPosition();
     input = field;
@@ -3477,6 +3502,7 @@ void DeckUi::closeInput(bool doConfirm)
 
 void DeckUi::back()
 {
+    nextListStep = 0;
     if (sheet == Sheet::Settings) {
         openSheet(Sheet::None);
         return;
@@ -4149,6 +4175,8 @@ void DeckUi::cancelInput()
     heldKeys.clear();
     heldKeyUi.clear();
     heldVolumeKey = SDLK_UNKNOWN;
+    heldListDirection = SDLK_UNKNOWN;
+    nextListStep = 0;
     tabSliding = tabSlideMoved = tabSlideCommitted = false;
     seekDirection = 0;
     analogX = analogY = 0;
@@ -4245,7 +4273,7 @@ void DeckUi::libraryKey(SDL_Keycode value)
                 next = std::min(count - 1, selection + 4);
             }
         }
-        if ((value == SDLK_UP || value == SDLK_DOWN || value == SDLK_LEFT || value == SDLK_RIGHT) && next == selection)
+        if (listDirection(value) && next == selection)
             player.chime("bump");
         selection = std::clamp(next, 0, std::max(0, count - 1));
         keepSelectedVisible();
@@ -4265,7 +4293,7 @@ void DeckUi::libraryKey(SDL_Keycode value)
     if (value == SDLK_LEFT) next -= columns == 1 ? page : 1;
     if (value == SDLK_RIGHT) next += columns == 1 ? page : 1;
     const int clamped = std::clamp(next, 0, std::max(0, count - 1));
-    if ((value == SDLK_UP || value == SDLK_DOWN || value == SDLK_LEFT || value == SDLK_RIGHT) && clamped == selection)
+    if (listDirection(value) && clamped == selection)
         player.chime("bump");
     selection = clamped;
     keepSelectedVisible();
@@ -4466,6 +4494,10 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
     if (!down) {
         if (controller && value == heldVolumeKey)
             heldVolumeKey = SDLK_UNKNOWN;
+        if (controller && value == heldListDirection) {
+            heldListDirection = SDLK_UNKNOWN;
+            nextListStep = 0;
+        }
         if (const auto uiIt = heldKeyUi.find(rawKey); uiIt != heldKeyUi.end()) {
             lastAction = uiIt->second.first;
             lastData = uiIt->second.second;
@@ -4496,6 +4528,11 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         }
         return;
     }
+
+    // The desktop's virtual D-pad emits repeats too. Catalog holds are timed in update().
+    if (controller && repeated && listDirection(value) &&
+        (value == heldListDirection || !heldKeys.contains(rawKey)))
+        return;
 
     const auto beginTwoStep = [&](std::string_view voice, Action uiAct = Action::None, int uiData = 0,
                                   std::function<void()> onRelease = {}) {
@@ -4803,6 +4840,12 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
                             libraryKey(value);
                     });
             } else {
+                if (controller && listDirection(value)) {
+                    if (repeated)
+                        return;
+                    heldListDirection = value;
+                    nextListStep = SDL_GetTicks() + listRepeatDelayMs;
+                }
                 if (repeated) player.chime("tick");
                 else beginTwoStep({});
                 libraryKey(value);
