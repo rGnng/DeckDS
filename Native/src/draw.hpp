@@ -25,7 +25,7 @@ enum class Theme { Obsidian, Ceramic, Vfd };
 enum class Face { Display, Mono };
 enum class Size { Display, Title, Body, Sub, Caption, Desktop, MeterMark };
 enum class Align { Left, Center, Right };
-enum class ArtCorners { All, Left };
+enum class ArtCorners { All, Left, TopLeft };
 
 struct Palette {
     Color bg, elevated, card, raised, border, strong, text, dim, muted, accent, soft,

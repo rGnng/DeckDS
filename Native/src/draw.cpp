@@ -752,13 +752,15 @@ void Draw::art(const Track* track, Rect r, float corner, bool framed, ArtCorners
 
 void Draw::roundedTexture(SDL_Texture* value, Rect r, float corner, ArtCorners corners)
 {
-    const float right = corners == ArtCorners::Left ? 0.f : corner;
+    const float right = corners == ArtCorners::All ? corner : 0.f;
+    const float bottomLeft = corners == ArtCorners::TopLeft ? 0.f : corner;
     const SDL_FPoint centers[] = {{r.w - right, right}, {r.w - right, r.h - right},
-                                  {corner, r.h - corner}, {corner, corner}};
+                                  {bottomLeft, r.h - bottomLeft}, {corner, corner}};
+    const float radii[] = {right, right, bottomLeft, corner};
     std::vector<SDL_Vertex> vertices{{{r.x + r.w / 2, r.y + r.h / 2}, {1, 1, 1, 1}, {.5f, .5f}}};
     std::vector<int> indices;
     for (int index = 0; index < 4; ++index) {
-        const float radius = index < 2 ? right : corner;
+        const float radius = radii[index];
         if (radius == 0.f) {
             const auto [x, y] = centers[index];
             vertices.push_back({{r.x + x, r.y + y}, {1, 1, 1, 1}, {x / r.w, y / r.h}});

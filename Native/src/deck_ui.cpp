@@ -2700,7 +2700,7 @@ void DeckUi::overlay(Draw& d)
         const auto header = sheetHeader(d, card, radius);
         const float titleX = 88.f + (track ? header.h : 0.f);
         if (track) {
-            d.art(track, {header.x, header.y, header.h, header.h}, radius - 2, false, ArtCorners::Left);
+            d.art(track, {header.x, header.y, header.h, header.h}, radius - 2, false, ArtCorners::TopLeft);
             d.rect({header.x + header.h, header.y, 2, header.h}, p.border);
         }
         d.label("Get Info", {titleX, header.y, header.x + header.w - 24.f - titleX, header.h},
