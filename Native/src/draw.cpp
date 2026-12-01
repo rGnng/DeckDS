@@ -701,7 +701,7 @@ SDL_Texture* Draw::localCover(const Track& track, int side)
     return cover.image.get();
 }
 
-void Draw::art(const Track* track, Rect r, float corner, bool framed)
+void Draw::art(const Track* track, Rect r, float corner, bool framed, ArtCorners corners)
 {
     if (SDL_RenderClipEnabled(renderer)) {
         SDL_Rect clip;
@@ -747,20 +747,27 @@ void Draw::art(const Track* track, Rect r, float corner, bool framed)
     if (corner <= 2.f)
         SDL_RenderTexture(renderer, cover, nullptr, &r);
     else
-        roundedTexture(cover, r, corner);
+        roundedTexture(cover, r, corner, corners);
 }
 
-void Draw::roundedTexture(SDL_Texture* value, Rect r, float corner)
+void Draw::roundedTexture(SDL_Texture* value, Rect r, float corner, ArtCorners corners)
 {
-    const SDL_FPoint corners[] = {{r.w - corner, corner}, {r.w - corner, r.h - corner},
+    const float right = corners == ArtCorners::Left ? 0.f : corner;
+    const SDL_FPoint centers[] = {{r.w - right, right}, {r.w - right, r.h - right},
                                   {corner, r.h - corner}, {corner, corner}};
     std::vector<SDL_Vertex> vertices{{{r.x + r.w / 2, r.y + r.h / 2}, {1, 1, 1, 1}, {.5f, .5f}}};
     std::vector<int> indices;
     for (int index = 0; index < 4; ++index) {
+        const float radius = index < 2 ? right : corner;
+        if (radius == 0.f) {
+            const auto [x, y] = centers[index];
+            vertices.push_back({{r.x + x, r.y + y}, {1, 1, 1, 1}, {x / r.w, y / r.h}});
+            continue;
+        }
         for (int i = 0; i <= 12; ++i) {
             const float angle = (index - 1 + i / 12.f) * pi / 2;
-            const float x = corners[index].x + std::cos(angle) * corner;
-            const float y = corners[index].y + std::sin(angle) * corner;
+            const float x = centers[index].x + std::cos(angle) * radius;
+            const float y = centers[index].y + std::sin(angle) * radius;
             vertices.push_back({{r.x + x, r.y + y}, {1, 1, 1, 1}, {x / r.w, y / r.h}});
         }
     }

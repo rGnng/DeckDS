@@ -107,7 +107,7 @@ private:
     enum class Action {
         None, Tab, Settings, Context, Scrub, Previous, Play, Next, Star, Volume, Mute, Output,
         Stage, Shuffle, Repeat, Album, ClearSearch, Search, Grid, Order, NewPlaylist, CreatePlaylist,
-        ListPlay, ListShuffle, Row, RowMenu, PlayNext, Back, Rail, SettingsRail, OutputRail, Option, Key,
+        ListPlay, ListShuffle, Row, RowMenu, Back, Rail, SettingsRail, OutputRail, Option, Key,
         DetailQueue, Brightness, BluetoothUnpair, CarSettings, CarAudio, CarAudioToggle, CarAudioVolume, CarPlay,
         CarPlayToggle
     };
@@ -180,7 +180,11 @@ private:
     static constexpr float deckWaveTop = 166.f;
     static constexpr Rect deckWave{deckPlaybackCard.x, deckWaveTop, deckPlaybackCard.w,
                                    deckPlaybackCard.y + deckPlaybackCard.h - deckWaveTop};
-    static constexpr Rect volumeTrack{112, 572, 800, 24};
+    static constexpr Rect volumeGroup{16, 536, 992, 94};
+    static constexpr Rect volumeZone{volumeGroup.x + volumeGroup.h, volumeGroup.y,
+                                     volumeGroup.w - 2 * volumeGroup.h, volumeGroup.h};
+    static constexpr Rect volumeTrack{volumeZone.x + 16, volumeZone.y + (volumeZone.h - 18) / 2,
+                                      volumeZone.w - 32, 18};
 
     Tab tab = Tab::Deck;
     TabContent tabContent = TabContent::Ready;
@@ -236,7 +240,7 @@ private:
     std::array<float, 2> catBtnAnim{};
     std::array<float, 3> detailBtnAnim{};
     std::string query, playlistName;
-    int selection = 0, toolSelection = 2, keySelection = 0, sheetSelection = 0, clockBtnFocus = 1;
+    int selection = 0, toolSelection = 0, keySelection = 0, sheetSelection = 0, clockBtnFocus = 1;
     int marqueeRow = -1, touchSelectedTrack = -1;
     std::string marqueeTitle;
     float rowMarqueeTime = 0.f;
@@ -277,6 +281,8 @@ private:
 
     std::vector<SortSpec> sortSpecsFor(Tab which) const;
     SortSpec activeSortSpec() const;
+    std::span<const Action> catalogTools() const;
+    Action focusedCatalogTool() const;
     RootCatalog* rootCatalog() const;
     bool rootCatalogCurrent(const RootCatalog& root) const;
     const CatalogRows& list() const;
@@ -291,6 +297,7 @@ private:
     void catalog(Draw& d);
     void keypadUi(Draw& d);
     void overlay(Draw& d);
+    Rect sheetHeader(Draw& d, Rect card, float radius);
     void audioOutputUi(Draw& d);
     OutputVolume::Route audioRoute() const;
     bool usesBluetoothOutput(const BluetoothPairing::Device& device) const;
@@ -304,9 +311,6 @@ private:
                 int iconSize = 32, std::optional<Color> background = std::nullopt,
                 std::optional<Color> ink = std::nullopt, int vfdSize = 32, int corner = 14,
                 bool marker = false, Size labelSize = Size::Sub, Align glyphAlign = Align::Left);
-    void expandingButton(Draw& d, Rect r, Action action, int value, std::string_view glyph,
-                         std::string_view label, float expandAnim, bool focus, bool primary = false,
-                         int iconSize = 24);
     void hit(Rect r, Action action, int data = 0);
     std::string_view voiceFor(Action action, int data = 0) const;
     void activate(Action action, int data);

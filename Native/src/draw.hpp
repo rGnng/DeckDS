@@ -25,6 +25,7 @@ enum class Theme { Obsidian, Ceramic, Vfd };
 enum class Face { Display, Mono };
 enum class Size { Display, Title, Body, Sub, Caption, Desktop, MeterMark };
 enum class Align { Left, Center, Right };
+enum class ArtCorners { All, Left };
 
 struct Palette {
     Color bg, elevated, card, raised, border, strong, text, dim, muted, accent, soft,
@@ -70,7 +71,8 @@ public:
     std::vector<std::string> wrapText(std::string_view text, float width, Size size, Face type, bool strong);
     // A zero pixel size uses the SVG at the requested rectangle in every theme.
     void icon(std::string_view name, Rect target, Color tint, int pixelSize = 32, float rotation = 0.f);
-    void art(const Track* track, Rect target, float corner = 0, bool framed = false);
+    void art(const Track* track, Rect target, float corner = 0, bool framed = false,
+             ArtCorners corners = ArtCorners::All);
     void vuDial(Rect area);
     void texture(SDL_Texture* texture, Rect target, float opacity = 1, float rotation = 0.f);
 
@@ -98,7 +100,7 @@ private:
     bool appendTextTile(TextImage& image, TTF_Font* font, std::string_view remaining);
     void artwork(Rect target);
     SDL_Texture* localCover(const Track& track, int side);
-    void roundedTexture(SDL_Texture* texture, Rect area, float corner);
+    void roundedTexture(SDL_Texture* texture, Rect area, float corner, ArtCorners corners);
     std::map<std::tuple<Theme, int, int>, SDL_Texture*> artCache;
     struct CoverTexture {
         std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> image{nullptr, SDL_DestroyTexture};
