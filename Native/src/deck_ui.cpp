@@ -156,13 +156,6 @@ std::string twoDigits(int value)
     return (value < 10 ? "0" : "") + std::to_string(value);
 }
 
-std::string_view stripLeadingArrow(std::string_view text)
-{
-    if (text.size() > 4 && (text.starts_with("↑ ") || text.starts_with("↓ ")))
-        return text.substr(4);
-    return text;
-}
-
 std::string normalize(std::string_view value)
 {
     const std::pair<std::string_view, std::string_view> folds[] = {
@@ -304,30 +297,30 @@ std::vector<DeckUi::SortSpec> DeckUi::sortSpecsFor(Tab which) const
     switch (which) {
     case Tab::Artists:
         return {
-            {SortField::Name, "Name", "A–Z", "↑ A → Z", "↓ Z → A", true, true},
-            {SortField::AlbumCount, "Album Count", "#",
-             "↑ Fewest First", "↓ Most First", false, false},
-            {SortField::SongCount, "Song Count", "#",
-             "↑ Fewest First", "↓ Most First", false, false},
+            {SortField::Name, "Name", "A → Z", "Z → A", true, true},
+            {SortField::AlbumCount, "Album Count",
+             "Fewest First", "Most First", false, false},
+            {SortField::SongCount, "Song Count",
+             "Fewest First", "Most First", false, false},
         };
     case Tab::Songs:
         return {
-            {SortField::Added, "Added", "#",
-             "↑ Oldest First", "↓ Newest First", false, false},
-            {SortField::Name, "Name", "A–Z", "↑ A → Z", "↓ Z → A", true, true},
-            {SortField::Year, "Year", "Year",
-             "↑ Oldest First", "↓ Newest First", false, false},
-            {SortField::Artist, "Artist", "A–Z", "↑ A → Z", "↓ Z → A", true, true},
-            {SortField::Album, "Album", "A–Z", "↑ A → Z", "↓ Z → A", true, true},
+            {SortField::Added, "Added",
+             "Oldest First", "Newest First", false, false},
+            {SortField::Name, "Name", "A → Z", "Z → A", true, true},
+            {SortField::Year, "Year",
+             "Oldest First", "Newest First", false, false},
+            {SortField::Artist, "Artist", "A → Z", "Z → A", true, true},
+            {SortField::Album, "Album", "A → Z", "Z → A", true, true},
         };
     default:
         return {
-            {SortField::Added, "Added", "#",
-             "↑ Oldest First", "↓ Newest First", false, false},
-            {SortField::Name, "Name", "A–Z", "↑ A → Z", "↓ Z → A", true, true},
-            {SortField::Year, "Year", "Year",
-             "↑ Oldest First", "↓ Newest First", false, false},
-            {SortField::Artist, "Artist", "A–Z", "↑ A → Z", "↓ Z → A", true, true},
+            {SortField::Added, "Added",
+             "Oldest First", "Newest First", false, false},
+            {SortField::Name, "Name", "A → Z", "Z → A", true, true},
+            {SortField::Year, "Year",
+             "Oldest First", "Newest First", false, false},
+            {SortField::Artist, "Artist", "A → Z", "Z → A", true, true},
         };
     }
 }
@@ -1946,16 +1939,11 @@ std::vector<DeckUi::Option> DeckUi::options() const
     }
     case Sheet::Order: {
         std::vector<Option> items;
-        const auto specs = sortSpecsFor(tab);
-        const auto active = activeSortSpec();
-        for (const auto& s : specs)
-            items.push_back({std::string(s.label), std::string(s.hint), {}, s.field == sortField, false});
-        if (active.alphaMode) {
-            items.push_back({std::string(active.ascLabel), "", {}, ascending, false});
-            items.push_back({std::string(active.descLabel), "", {}, !ascending, false});
-        } else {
-            items.push_back({std::string(active.descLabel), "", {}, !ascending, false});
-            items.push_back({std::string(active.ascLabel), "", {}, ascending, false});
+        for (const auto& spec : sortSpecsFor(tab)) {
+            const bool active = spec.field == sortField;
+            const bool asc = active ? ascending : spec.defaultAsc;
+            items.push_back({std::string(spec.label), std::string(asc ? spec.ascLabel : spec.descLabel),
+                             asc ? "↑" : "↓", active});
         }
         return items;
     }
@@ -2029,6 +2017,50 @@ Rect DeckUi::sheetHeader(Draw& d, Rect card, float radius)
     d.rect({close.x, close.y, edge, close.h}, p.border);
     d.rect({interior.x, close.y + close.h, interior.w, edge}, p.border);
     return {interior.x, interior.y, interior.w - close.w, close.h};
+}
+
+void DeckUi::sheetControl(Draw& d, Rect box, Action action, int data, bool focus, bool active)
+{
+    const auto& p = d.p();
+    hit(box, action, data);
+    const bool down = (pressed && pressed->action == action && pressed->data == data && !dragging) ||
+                      isUiHeld(action, data);
+    const float amount = down ? 1.f : activePressAmount(action, data, box);
+    const float radius = d.vfd() ? 2.f : 16.f;
+    if (focus)
+        d.strokeRound(inset(box, -4), radius + 4, p.soft, 4);
+    d.frame(box, radius, mix(p.card, p.raised, amount), focus || down || active ? p.accent : p.border, focus ? 4 : 2);
+}
+
+void DeckUi::sheetOption(Draw& d, Rect box, const Option& item, int index, bool focus, bool showValue)
+{
+    const auto& p = d.p();
+    sheetControl(d, box, Action::Option, index, focus, item.active);
+    const float edge = focus ? 4.f : 2.f;
+    const Rect leading{box.x, box.y, box.h, box.h};
+    const float leadingRight = leading.x + leading.w;
+    d.rect({leadingRight, box.y + edge, 2, box.h - 2 * edge}, p.border);
+    const float x = leadingRight + 16.f;
+    const float right = box.x + box.w - 18.f;
+    const auto iconInk = item.icon == "trash" ? p.danger : item.active || item.member ? p.accent : p.dim;
+    const auto valueInk = item.active || item.member ? p.accent : p.dim;
+    if (sheet == Sheet::Order) {
+        d.label(item.icon, leading, Size::Title, iconInk, Face::Mono, Align::Center, true);
+        d.label(item.label, {x, box.y + 9, right - x, 32}, Size::Body, p.text,
+                Face::Display, Align::Left, true, true);
+        d.label(item.value, {x, box.y + 43, right - x, 26}, Size::Sub, valueInk);
+        return;
+    }
+    constexpr float iconSize = 32.f;
+    const float iconPadding = (leading.w - iconSize) / 2;
+    d.icon(item.icon, {leading.x + iconPadding, leading.y + iconPadding, iconSize, iconSize}, iconInk);
+    const float valueW = showValue && !item.value.empty() ? d.textWidth(item.value, Size::Sub, Face::Mono, true) + 4 : 0.f;
+    const float titleRight = right - (valueW > 0 ? valueW + 16.f : 0.f);
+    d.label(item.label, {x, box.y, titleRight - x, box.h}, Size::Body, p.text,
+            Face::Display, Align::Left, true, true);
+    if (valueW > 0)
+        d.label(item.value, {right - valueW, box.y, valueW, box.h}, Size::Sub,
+                valueInk, Face::Mono, Align::Right, true);
 }
 
 void DeckUi::audioOutputUi(Draw& d)
@@ -2454,60 +2486,26 @@ void DeckUi::overlay(Draw& d)
     const Track* track = (contextTrack >= 0 && contextTrack < static_cast<int>(player.tracks.size()))
                        ? &player.tracks[contextTrack] : nullptr;
     const auto items = options();
-    const auto closeSheet = [&](float top) {
-        button(d, {872, top + 26, 64, 64}, Action::Back, 0, "close", {}, false, false, 32, p.elevated);
-    };
 
     if (sheet == Sheet::Order) {
-        const auto specs = sortSpecsFor(tab);
-        const auto active = activeSortSpec();
-        const int fieldRows = (static_cast<int>(specs.size()) + 1) / 2;
-        const float height = 114.f + 28.f + fieldRows * 88.f + 34.f + 88.f + 16.f;
+        const int fieldRows = (static_cast<int>(items.size()) + 1) / 2;
+        const float height = 124.f + fieldRows * sheetOptionPitch;
         const float top = 76.f + even((692.f - height) / 2);
-        d.frame({62, top, 900, height}, d.vfd() ? 2 : 22, p.card, p.strong);
+        const Rect card{62, top, 900, height};
+        const float radius = d.vfd() ? 2.f : 22.f;
+        d.frame(card, radius, p.card, p.border);
+        const auto header = sheetHeader(d, card, radius);
 
         const std::string_view heading = tab == Tab::Songs ? "Order Songs"
                                        : tab == Tab::Artists ? "Order Artists"
                                        : "Order Albums";
-        const std::string sub = std::string(active.label) + " (" +
-            std::string(stripLeadingArrow(ascending ? active.ascLabel : active.descLabel)) + ")";
-        d.label(heading, {88, top + 22, 770, 36}, Size::Body, p.text, Face::Display, Align::Left, true);
-        d.label(sub, {88, top + 60, 770, 28}, Size::Sub, p.dim, Face::Mono, Align::Left);
-        closeSheet(top);
+        d.label(heading, {88, header.y, header.w - 48.f, header.h}, Size::Title, p.text,
+                Face::Display, Align::Left, true);
 
-        d.label("ORDER BY", {92, top + 104, 400, 24}, Size::Caption, p.muted, Face::Mono, Align::Left, true);
-        const float w = 414.f;
-        float y = top + 134.f;
-        for (int i = 0; i < static_cast<int>(specs.size()); ++i) {
-            Rect r{92.f + (i % 2) * (w + 12.f), y + (i / 2) * 88.f, w, 76.f};
-            hit(r, Action::Option, i);
-            const bool focus = keypad && sheetSelection == i;
-            const bool sel = items[i].active;
-            const float amt = activePressAmount(Action::Option, i, r);
-            if (amt > .01f) r = inset(r, even(amt * 4));
-            if (focus) d.strokeRound(inset(r, -4), d.vfd() ? 6 : 20, p.soft, 4);
-            d.frame(r, d.vfd() ? 2 : 16, sel ? p.accent : p.elevated,
-                    focus ? (sel ? p.text : p.accent) : (sel ? p.accent : p.strong), focus ? 4 : 2);
-            const Color ink = sel ? p.accentInk : p.text;
-            d.label(items[i].label, {r.x + 22, r.y, r.w - 110, r.h}, Size::Body, ink, Face::Display, Align::Left, true);
-            d.label(items[i].value, {r.x + r.w - 90, r.y, 68, r.h}, Size::Caption,
-                    alpha(ink, .74f), Face::Mono, Align::Right, true);
-        }
-
-        const float dirY = y + fieldRows * 88.f + 6.f;
-        d.label("DIRECTION", {92, dirY, 400, 24}, Size::Caption, p.muted, Face::Mono, Align::Left, true);
-        for (int j = 0; j < 2; ++j) {
-            const int idx = static_cast<int>(specs.size()) + j;
-            Rect r{92.f + j * (w + 12.f), dirY + 30.f, w, 76.f};
-            hit(r, Action::Option, idx);
-            const bool focus = keypad && sheetSelection == idx;
-            const bool sel = items[idx].active;
-            const float amt = activePressAmount(Action::Option, idx, r);
-            if (amt > .01f) r = inset(r, even(amt * 4));
-            if (focus) d.strokeRound(inset(r, -4), d.vfd() ? 6 : 20, p.soft, 4);
-            d.frame(r, d.vfd() ? 2 : 16, sel ? p.accent : p.elevated,
-                    focus ? (sel ? p.text : p.accent) : (sel ? p.accent : p.strong), focus ? 4 : 2);
-            d.label(items[idx].label, r, Size::Body, sel ? p.accentInk : p.text, Face::Display, Align::Center, true);
+        constexpr float w = 414.f;
+        for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+            const Rect box{92.f + (i % 2) * (w + 12.f), top + 110.f + (i / 2) * sheetOptionPitch, w, 78};
+            sheetOption(d, box, items[i], i, keypad && sheetSelection == i);
         }
         return;
     }
@@ -2516,38 +2514,27 @@ void DeckUi::overlay(Draw& d)
         const bool typing = input == Input::Playlist;
         const int maxVisibleRows = typing ? 2 : 4;
         const int shownRows = std::min(maxVisibleRows, static_cast<int>(items.size()));
-        const float height = typing ? 378.f : (116.f + shownRows * 86.f + 88.f);
+        const float height = typing ? 378.f : 204.f + shownRows * sheetOptionPitch;
         const float top = typing ? 84.f : 76.f + even((692.f - height) / 2);
-        d.frame({62, top, 900, height}, d.vfd() ? 2 : 22, p.card, p.strong);
+        const Rect card{62, top, 900, height};
+        const float radius = d.vfd() ? 2.f : 22.f;
+        d.frame(card, radius, p.card, p.border);
+        const auto header = sheetHeader(d, card, radius);
         d.label(track ? "Add to Playlist" : "Playlists",
-                {88, top + 20, 770, 36}, Size::Body, p.text, Face::Display, Align::Left, true);
+                {88, top + 18, header.w - 48.f, 36}, Size::Title, p.text, Face::Display, Align::Left, true);
         const std::string sub = track ? std::string(track->title) + " — " + std::string(track->artist)
                                       : std::string("Create a new playlist");
-        d.label(sub, {88, top + 58, 770, 26}, Size::Sub, p.dim, Face::Mono, Align::Left, false, true);
-        closeSheet(top);
+        d.label(sub, {88, top + 56, header.w - 48.f, 26}, Size::Sub, p.dim, Face::Mono, Align::Left, false, true);
 
-        const float listTop = top + 98.f;
-        const float listH = shownRows * 86.f;
+        const float listTop = top + 110.f;
+        const float listH = shownRows * sheetOptionPitch;
         d.clip({84, listTop - 4, 856, listH + 8});
         hitClip = Rect{84, listTop - 4, 856, listH + 8};
         const int startIdx = std::clamp(sheetSelection - shownRows + 1, 0,
                                         std::max(0, static_cast<int>(items.size()) - shownRows));
         for (int i = startIdx; i < std::min(static_cast<int>(items.size()), startIdx + shownRows); ++i) {
-            Rect r{92, listTop + (i - startIdx) * 86.f, 840, 76};
-            hit(r, Action::Option, i);
-            const auto& opt = items[i];
-            const bool focus = keypad && !typing && sheetSelection == i;
-            const float amt = activePressAmount(Action::Option, i, r);
-            if (amt > .01f) r = inset(r, even(amt * 4));
-            if (focus) d.strokeRound(inset(r, -4), d.vfd() ? 6 : 18, p.soft, 4);
-            d.frame(r, d.vfd() ? 2 : 14, opt.member ? mix(p.elevated, p.accent, .18f) : p.elevated,
-                    focus || opt.member ? p.accent : p.strong, focus ? 4 : 2);
-            const Color ink = opt.member ? p.accent : p.text;
-            d.icon(opt.icon, {r.x + 20, r.y + 22, 32, 32}, opt.member ? p.accent : p.dim, 32);
-            d.label(opt.label, {r.x + 66, r.y, r.w - 200, r.h}, Size::Body, ink, Face::Display, Align::Left, true, true);
-            if (track)
-                d.label(opt.value, {r.x + r.w - 130, r.y, 108, r.h}, Size::Sub,
-                        opt.member ? p.accent : p.dim, Face::Mono, Align::Right, true);
+            const Rect box{92, listTop + (i - startIdx) * sheetOptionPitch, 840, 78};
+            sheetOption(d, box, items[i], i, keypad && !typing && sheetSelection == i, track != nullptr);
         }
         d.unclip();
         hitClip.reset();
@@ -2555,55 +2542,50 @@ void DeckUi::overlay(Draw& d)
         const float inputY = top + height - 82.f;
         const Rect inputBox{92, inputY, 692, 62};
         const bool inputFocus = typing || (keypad && sheetSelection == static_cast<int>(items.size()));
-        if (inputFocus)
-            d.strokeRound(inset(inputBox, -4), d.vfd() ? 6 : 18, p.soft, 4);
-        d.frame(inputBox, d.vfd() ? 2 : 14, p.bg, inputFocus ? p.accent : p.strong, inputFocus ? 4 : 2);
+        sheetControl(d, inputBox, Action::NewPlaylist, 1, inputFocus);
         d.label(playlistName.empty() ? "New playlist name…" : std::string_view(playlistName),
                 {inputBox.x + 18, inputBox.y, inputBox.w - 36, inputBox.h},
                 Size::Sub, playlistName.empty() ? p.muted : p.text, Face::Display, Align::Left, false, true, 600);
-        hit(inputBox, Action::NewPlaylist, 1);
-        button(d, {796, inputY, 136, 62}, Action::CreatePlaylist, 0, {}, "Create",
-               keypad && !typing && sheetSelection == static_cast<int>(items.size()) + 1, false, 24,
-               p.accent, p.accentInk, 24, 14);
+        const Rect create{796, inputY, 136, 62};
+        const bool createFocus = keypad && !typing && sheetSelection == static_cast<int>(items.size()) + 1;
+        sheetControl(d, create, Action::CreatePlaylist, 0, createFocus);
+        d.label("Create", create, Size::Sub, p.text, Face::Display, Align::Center, true);
 
         if (typing)
             keypadUi(d);
         return;
     }
 
-    const bool context = sheet == Sheet::Track;
-    const int columns = context ? 2 : 1;
-    const int count = (static_cast<int>(items.size()) + columns - 1) / columns;
-    const float height = sheet == Sheet::Info ? 612.f
-        : std::min(620.f, (context ? 124.f : 118.f) + count * sheetOptionPitch);
+    const bool info = sheet == Sheet::Info;
+    const int count = (static_cast<int>(items.size()) + 1) / 2;
+    const float height = info ? 612.f : std::min(620.f, 124.f + count * sheetOptionPitch);
     const float top = 76.f + even((692.f - height) / 2);
     const Rect card{62, top, 900, height};
     const float radius = d.vfd() ? 2.f : 22.f;
-    d.frame(card, radius, p.card, context ? p.border : p.strong);
-
-    const bool subline = context && track;
-    const bool info = sheet == Sheet::Info && track;
-    const std::string_view title = subline ? track->title : "Get Info";
-    const float headingX = info ? 180.f : 88.f;
-    float headingRight = 852.f;
-    if (context) {
-        const auto header = sheetHeader(d, card, radius);
-        headingRight = header.x + header.w - (headingX - header.x);
-    } else {
-        closeSheet(top);
-    }
-    const float headingH = subline ? 36.f : info ? 76.f : 60.f;
-    if (info)
-        d.art(track, {88, top + 24, 76, 76}, 12);
-    d.label(title, {headingX, top + (context ? 18 : 24), headingRight - headingX, headingH},
-            Size::Body, p.text, Face::Display, Align::Left, true, true);
-    if (subline) {
+    d.frame(card, radius, p.card, p.border);
+    const auto header = sheetHeader(d, card, radius);
+    const float headingX = 88.f;
+    const float headingRight = header.x + header.w - 24.f;
+    if (info) {
+        float x = headingX;
+        if (track) {
+            d.art(track, {header.x, header.y, header.h, header.h}, radius - 2, false, ArtCorners::Left);
+            d.rect({header.x + header.h, header.y, 2, header.h}, p.border);
+            x += header.h;
+        }
+        d.label("Get Info", {x, header.y, headingRight - x, header.h},
+                Size::Title, p.text, Face::Display, Align::Left, true);
+    } else if (track) {
+        d.label(track->title, {headingX, top + 18, headingRight - headingX, 36},
+                Size::Body, p.text, Face::Display, Align::Left, true, true);
         const std::string sub = std::string(track->artist) + " — " + std::string(track->album);
         d.label(sub, {headingX, top + 56, headingRight - headingX, 28}, Size::Sub,
                 p.dim, Face::Mono, Align::Left, false, true);
     }
 
     if (info) {
+        if (!track)
+            return;
         struct InfoRow { std::string_view label; std::string value; bool full; bool mono; bool wrap = false; };
         char sizeBuf[32];
         std::snprintf(sizeBuf, sizeof(sizeBuf), "%.1f MB", static_cast<double>(track->bytes) / (1024.0 * 1024.0));
@@ -2630,44 +2612,51 @@ void DeckUi::overlay(Draw& d)
         specs.push_back({"FILE PATH", std::string(track->path), true, false, true});
 
         constexpr float lineHeight = 30.f;
-        constexpr float fullWidth = 848.f;
-        struct InfoCard {
+        constexpr float rowHeight = 80.f;
+        constexpr float textPadding = 24.f;
+        const auto interior = inset(card, 2);
+        const float tableTop = header.y + header.h + 2.f;
+        sheetListBox = {interior.x, tableTop, interior.w, interior.y + interior.h - tableTop};
+        const float halfWidth = sheetListBox.w / 2;
+        struct InfoCell {
             Rect box;
             const InfoRow* spec;
             std::vector<std::string> lines;
         };
-        std::vector<InfoCard> placed;
+        std::vector<InfoCell> cells;
         float curY = 0;
         int col = 0;
         for (const auto& sp : specs) {
             if (sp.full) {
-                if (col == 1) { curY += 90.f; col = 0; }
-                auto lines = sp.wrap ? d.wrapText(sp.value, fullWidth - 36.f, Size::Sub, Face::Display, true)
+                if (col == 1) { curY += rowHeight; col = 0; }
+                auto lines = sp.wrap ? d.wrapText(sp.value, sheetListBox.w - 2 * textPadding, Size::Sub, Face::Display, true)
                                      : std::vector<std::string>{};
                 const float extraHeight = std::max<std::size_t>(1, lines.size()) - 1;
-                const float h = 80.f + extraHeight * lineHeight;
-                placed.push_back({{88.f, curY, fullWidth, h}, &sp, std::move(lines)});
-                curY += h + 10.f;
+                const float h = rowHeight + extraHeight * lineHeight;
+                cells.push_back({{sheetListBox.x, curY, sheetListBox.w, h}, &sp, std::move(lines)});
+                curY += h;
             } else {
-                placed.push_back({{88.f + col * 430.f, curY, 418.f, 80.f}, &sp, {}});
-                if (++col == 2) { curY += 90.f; col = 0; }
+                cells.push_back({{sheetListBox.x + col * halfWidth, curY, halfWidth, rowHeight}, &sp, {}});
+                if (++col == 2) { curY += rowHeight; col = 0; }
             }
         }
-        if (col == 1) curY += 90.f;
-        sheetListBox = {86, top + 114, 852, 472};
-        sheetListLimit = std::max(0, static_cast<int>(std::ceil(curY - sheetListBox.h)));
+        if (col == 1) curY += rowHeight;
+        sheetListLimit = std::max(0.f, curY - sheetListBox.h);
         sheetListScroll = std::clamp(sheetListScroll, 0.f, sheetListLimit);
 
         d.clip(sheetListBox);
         const float viewBottom = sheetListBox.y + sheetListBox.h;
-        for (const auto& [box, sp, lines] : placed) {
-            const Rect r{box.x, top + 116.f + box.y - even(sheetListScroll), box.w, box.h};
+        for (const auto& [box, sp, lines] : cells) {
+            const Rect r{box.x, tableTop + box.y - even(sheetListScroll), box.w, box.h};
             if (r.y + r.h <= sheetListBox.y || r.y >= viewBottom)
                 continue;
-            d.frame(r, d.vfd() ? 2 : 12, p.elevated, p.border);
-            d.label(sp->label, {r.x + 18, r.y + 10, r.w - 36, 24}, Size::Caption,
+            if (box.x > sheetListBox.x)
+                d.rect({r.x, r.y, 2, r.h}, p.border);
+            if (box.x == sheetListBox.x && box.y + box.h < curY)
+                fillCardZone(d, {r.x, r.y + r.h - 2, sheetListBox.w, 2}, interior, radius - 2, p.border);
+            d.label(sp->label, {r.x + textPadding, r.y + 10, r.w - 2 * textPadding, 24}, Size::Caption,
                     p.muted, Face::Mono, Align::Left, true);
-            Rect value{r.x + 18, r.y + 38, r.w - 36, lineHeight};
+            Rect value{r.x + textPadding, r.y + 38, r.w - 2 * textPadding, lineHeight};
             if (lines.empty()) {
                 d.label(sp->value, value, Size::Sub, p.text, sp->mono ? Face::Mono : Face::Display,
                         Align::Left, true, true);
@@ -2683,35 +2672,14 @@ void DeckUi::overlay(Draw& d)
         }
         d.unclip();
     } else {
-        const float w = columns == 2 ? 414.f : 840.f;
-        const float baseY = top + (context ? 110.f : 104.f);
+        constexpr float w = 414.f;
+        const float baseY = top + 110.f;
         for (int i = 0; i < static_cast<int>(items.size()); ++i) {
-            const float y = baseY + (i / columns) * sheetOptionPitch;
+            const float y = baseY + (i / 2) * sheetOptionPitch;
             if (y + 78.f > top + height - 16.f)
                 break;
-            Rect r{92.f + (i % columns) * (w + 12.f), y, w, 78.f};
-            const auto& option = items[i];
-            const bool focus = keypad && sheetSelection == i;
-            const bool down = (pressed && pressed->action == Action::Option && pressed->data == i) ||
-                              isUiHeld(Action::Option, i);
-            const float amt = activePressAmount(Action::Option, i, r);
-            if (amt > .01f)
-                r = inset(r, even(amt * 4));
-            const bool danger = option.icon == "trash";
-            if (focus)
-                d.strokeRound(inset(r, -4), d.vfd() ? 6 : 20, p.soft, 4);
-            const Color fill = down ? p.raised : danger ? mix(p.elevated, p.danger, .14f) : p.elevated;
-            const Color stroke = focus || down ? p.accent : danger ? p.danger : p.strong;
-            const Color ink = danger ? p.danger : p.text;
-            d.frame(r, d.vfd() ? 2 : 16, fill, stroke, focus ? 4 : 2);
-            d.icon(option.icon, {r.x + 22, r.y + (r.h - 32) / 2, 32, 32}, ink, 32);
-            const float valueW = even(d.textWidth(option.value, Size::Sub, Face::Mono, true));
-            const float labelW = r.w - 96 - valueW - (valueW > 0 ? 16.f : 0.f);
-            d.label(option.label, {r.x + 70, r.y, labelW, r.h}, Size::Body,
-                    ink, Face::Display, Align::Left, true, true);
-            d.label(option.value, {r.x + r.w - 24 - valueW, r.y, valueW + 4, r.h}, Size::Sub,
-                    option.member ? p.text : p.muted, Face::Mono, Align::Right, true);
-            hit(r, Action::Option, i);
+            const Rect box{92.f + (i % 2) * (w + 12.f), y, w, 78.f};
+            sheetOption(d, box, items[i], i, keypad && sheetSelection == i);
         }
     }
 }
@@ -3676,16 +3644,12 @@ void DeckUi::activate(Action action, int data)
         }
         case Sheet::Order: {
             const auto specs = sortSpecsFor(tab);
-            const int nFields = static_cast<int>(specs.size());
-            if (data >= 0 && data < nFields) {
-                const bool wasSame = (sortField == specs[data].field);
-                sortField = specs[data].field;
-                if (!wasSame)
-                    ascending = specs[data].defaultAsc;
-            } else if (data == nFields || data == nFields + 1) {
-                const auto active = activeSortSpec();
-                ascending = active.alphaMode ? (data == nFields) : (data == nFields + 1);
-            }
+            if (data < 0 || data >= static_cast<int>(specs.size()))
+                break;
+            const auto& spec = specs[data];
+            ascending = sortField == spec.field ? !ascending : spec.defaultAsc;
+            sortField = spec.field;
+            sheetSelection = data;
             sortFields[static_cast<int>(tab)] = sortField;
             sortDirections[static_cast<int>(tab)] = ascending;
             selection = 0;
@@ -4593,7 +4557,16 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
             const auto voice = sheet == Sheet::Info ? std::string_view("back") : voiceFor(Action::Option, target);
             if (isStar)
                 player.chime("", false);
-            beginTwoStep(isStar ? "NONE" : voice, isConfirm ? Action::Option : Action::None, target,
+            auto heldAction = isConfirm ? Action::Option : Action::None;
+            int heldData = target;
+            if (isConfirm && sheet == Sheet::Playlist) {
+                const int listCount = static_cast<int>(player.playlists.size()) + 1;
+                if (target >= listCount) {
+                    heldAction = target == listCount ? Action::NewPlaylist : Action::CreatePlaylist;
+                    heldData = target == listCount ? 1 : 0;
+                }
+            }
+            beginTwoStep(isStar ? "NONE" : voice, heldAction, heldData,
                          [this, value, shown = sheet, row = sheetSelection, clockRow, clockFocus = clockBtnFocus,
                           libraryRow, libraryOption] {
                 const int currentLibraryOption = musicRemovalPending() ? reviewMissingOption : quickScanOption + libraryScanFocus;

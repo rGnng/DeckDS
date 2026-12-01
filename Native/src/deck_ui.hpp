@@ -118,7 +118,7 @@ private:
     enum class SortField { Added, Name, Year, Artist, Album, AlbumCount, SongCount };
     struct SortSpec {
         SortField field;
-        std::string_view label, hint, ascLabel, descLabel;
+        std::string_view label, ascLabel, descLabel;
         bool alphaMode, defaultAsc;
     };
     struct Hit { Rect box; Action action; int data; };
@@ -299,6 +299,8 @@ private:
     void keypadUi(Draw& d);
     void overlay(Draw& d);
     Rect sheetHeader(Draw& d, Rect card, float radius);
+    void sheetControl(Draw& d, Rect box, Action action, int data, bool focus, bool active = false);
+    void sheetOption(Draw& d, Rect box, const Option& item, int index, bool focus, bool showValue = true);
     void audioOutputUi(Draw& d);
     OutputVolume::Route audioRoute() const;
     bool usesBluetoothOutput(const BluetoothPairing::Device& device) const;
