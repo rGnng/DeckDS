@@ -121,7 +121,8 @@ private:
     int queuedFrames(SDL_AudioStream* stream) const;
     void feedAudio();
     void recordPlayed();
-    void start(int index);
+    void selectTrack(int index, bool play);
+    int advance(bool play);
     void stop();
     void setPlaying(bool active);
     void resetAudio(bool flushStream = true);

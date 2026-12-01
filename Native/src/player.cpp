@@ -205,13 +205,13 @@ std::optional<int> Player::update()
     return removedIndex;
 }
 
-void Player::start(int index)
+void Player::selectTrack(int index, bool play)
 {
     ++catalogRevision;
     current = index;
     seconds = 0;
     resumeAfterPhoneCall = false;
-    playing = !phoneCallActive;
+    playing = play && !phoneCallActive;
     currentStarted = playing;
     resetAudio();
 }
@@ -239,7 +239,7 @@ std::optional<int> Player::playToggle()
         return std::nullopt;
     if (!track()) {
         if (!queue.empty())
-            return next();
+            return advance(true);
         if (!played.empty())
             playFrom(played);
         else if (!history.empty())
@@ -297,7 +297,7 @@ void Player::playFrom(std::vector<int> order, int index)
     queue.assign(order.begin() + index + 1, order.end());
     if (shuffle)
         std::shuffle(queue.begin(), queue.end(), randomSource());
-    start(order[index]);
+    selectTrack(order[index], true);
 }
 
 void Player::playNow(int trackIndex)
@@ -307,7 +307,7 @@ void Player::playNow(int trackIndex)
     if (track())
         history.push_back(current);
     recordPlayed();
-    start(trackIndex);
+    selectTrack(trackIndex, true);
 }
 
 void Player::playQueued(int index)
@@ -322,6 +322,11 @@ void Player::playQueued(int index)
 }
 
 int Player::next()
+{
+    return advance(playing);
+}
+
+int Player::advance(bool play)
 {
     if (queue.empty() && repeat == 1) {
         queue = history;
@@ -343,7 +348,7 @@ int Player::next()
     }
     const int index = queue.front();
     queue.erase(queue.begin());
-    start(index);
+    selectTrack(index, play);
     return 0;
 }
 
@@ -359,7 +364,7 @@ void Player::previous()
     const int index = history.back();
     history.pop_back();
     recordPlayed();
-    start(index);
+    selectTrack(index, playing);
 }
 
 void Player::makeNext(int trackIndex)
