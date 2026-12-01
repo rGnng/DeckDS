@@ -216,7 +216,6 @@ private:
     bool pocket = true, albumsInGrid = true;
     bool screenOff = false, poweredOff = false, powerDown = false, powerLong = false;
     double powerTime = 0;
-    float volumeTime = 0;
     SDL_Keycode heldVolumeKey = SDLK_UNKNOWN;
     Uint64 nextVolumeStep = 0;
     SortField sortField = SortField::Added;

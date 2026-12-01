@@ -58,7 +58,8 @@ constexpr float tabBarHeight = 76.f;
 constexpr float tabShoulderWidth = 88.f;
 constexpr Rect railBox{944, 0, 64, 0};
 const std::vector<std::string> dotRailTicks(5, ".");
-constexpr float railThumbCenterInset = 34.f;
+constexpr float railThumbHeight = railBox.w;
+constexpr float railThumbCenterInset = railThumbHeight / 2;
 constexpr int keyColumns = 10;
 constexpr Uint64 backHoldMs = 500;
 constexpr float queueLabelHold = .500f;
@@ -115,7 +116,7 @@ std::string_view wifiRadioLabel(DeckUi::WifiRadioState state)
 
 float scrollRailFraction(Rect rail, float y)
 {
-    return (y - rail.y - railThumbCenterInset) / (rail.h - 2 * railThumbCenterInset);
+    return (y - rail.y - railThumbCenterInset) / (rail.h - railThumbHeight);
 }
 
 constexpr float settingsRowOffset(int row)
@@ -373,10 +374,8 @@ void DeckUi::update(double dt)
     }
     if (tab == Tab::Queue && tabContent == TabContent::Ready)
         rows();
-    const auto previousVolume = outputVolume.level();
     outputVolume.update();
-    const auto hardwareVolume = outputVolume.level();
-    player.useSystemVolume(hardwareVolume.has_value());
+    player.useSystemVolume(outputVolume.level().has_value());
     bool refreshBluetooth = false;
     if (outputVolume.managesOutput()) {
         const auto* output = outputVolume.defaultOutput();
@@ -390,8 +389,6 @@ void DeckUi::update(double dt)
             player.pause();
         player.useSystemOutput(output);
     }
-    if (previousVolume && hardwareVolume && previousVolume != hardwareVolume)
-        volumeTime = .9f;
     if (heldVolumeKey != SDLK_UNKNOWN) {
         if (tab != Tab::Deck || sheet != Sheet::None || displaysOff() || showKeys || textInput()) {
             heldVolumeKey = SDLK_UNKNOWN;
@@ -530,7 +527,6 @@ void DeckUi::update(double dt)
         settingsScroll = std::lerp(settingsScrollFrom, settingsScrollTarget, smooth(settingsScrollTime));
     }
 
-    volumeTime = std::max(0.f, volumeTime - step);
     railPopup = std::max(0.f, railPopup - step);
     releaseTime = std::max(0.f, releaseTime - step);
     if (!heldKeyUi.empty())
@@ -971,16 +967,6 @@ void DeckUi::transport(Draw& d)
     d.round(volumeTrack, railRadius, p.border);
     d.round({volumeTrack.x, volumeTrack.y, filled, volumeTrack.h}, railRadius, p.dim);
     hit(volumeZone, Action::Volume);
-    const bool adjustingVolume = pressed && pressed->action == Action::Volume;
-    if (adjustingVolume || volumeTime > 0) {
-        const float opacity = adjustingVolume ? 1.f : std::min(1.f, volumeTime / .16f);
-        constexpr float bubbleWidth = 80;
-        const float bubbleX = std::clamp(volumeTrack.x + filled - bubbleWidth / 2, volumeZone.x,
-                                         volumeZone.x + volumeZone.w - bubbleWidth);
-        const Rect bubble{bubbleX, volumeTrack.y - 64 + even(8 * (1 - opacity)), bubbleWidth, 52};
-        d.frame(bubble, d.vfd() ? 2 : 14, alpha(p.elevated, opacity), alpha(p.strong, opacity));
-        d.label(std::to_string(effVol), bubble, Size::Body, alpha(p.text, opacity), Face::Mono, Align::Center, true);
-    }
 
     constexpr int quickPadIconSize = 48;
     shortcutButton({16, 646, 236, 104}, Action::Stage, 0, stageIcons[static_cast<size_t>(stage)], "keycap-x", 26,
@@ -1349,19 +1335,22 @@ void DeckUi::drawScrollbar(Draw& d, Rect rail, float pos, float limit, Action ac
     }
     const float ratio = limit > 0 ? std::clamp(pos / limit, 0.f, 1.f) : 0.f;
     const bool draggingThis = pressed && pressed->action == act;
-    d.frame(rail, d.vfd() ? 2 : 16, draggingThis ? p.elevated : p.card, draggingThis ? p.accent : p.strong);
-    const float thumbTravel = rail.h - 2 * railThumbCenterInset;
-    const Rect thumb{rail.x + 8, rail.y + railThumbCenterInset - 22 + even(thumbTravel * ratio), 48, 44};
-    d.frame(thumb, d.vfd() ? 2 : 10, mix(p.card, p.accent, limit > 0 ? .20f : .07f),
+    const float radius = d.vfd() ? 2.f : 16.f;
+    d.frame(rail, radius, draggingThis ? p.elevated : p.card, draggingThis ? p.accent : p.strong);
+    const float thumbTravel = rail.h - railThumbHeight;
+    const auto centerAt = [&](float fraction) {
+        return rail.y + railThumbCenterInset + std::min(thumbTravel, even(thumbTravel * fraction));
+    };
+    const Rect thumb{rail.x, centerAt(ratio) - railThumbCenterInset, rail.w, railThumbHeight};
+    d.frame(thumb, radius, mix(p.card, p.accent, limit > 0 ? .20f : .07f),
             limit > 0 ? p.accent : mix(p.strong, p.accent, .35f));
     for (size_t i = 0; i < ticks.size(); ++i) {
         const float fraction = static_cast<float>(i) / std::max<size_t>(1, ticks.size() - 1);
+        const float center = centerAt(fraction);
         if (ticks[i] == ".") {
-            const float y = rail.y + railThumbCenterInset + even(thumbTravel * fraction);
-            d.circle(rail.x + rail.w / 2, y, 3, p.dim);
+            d.circle(rail.x + rail.w / 2, center, 3, p.dim);
         } else {
-            const float y = rail.y + 10 + even((rail.h - 40) * fraction);
-            d.label(ticks[i], {rail.x, y, rail.w, 24}, Size::Caption, p.dim, Face::Mono, Align::Center, true);
+            d.label(ticks[i], {rail.x, center - 12, rail.w, 24}, Size::Caption, p.dim, Face::Mono, Align::Center, true);
         }
     }
     hit({rail.x, rail.y, fullPanel.w - rail.x, rail.h}, act);
@@ -2901,7 +2890,7 @@ void DeckUi::scrubRail(float y)
 {
     const bool scrollToolbar = catalogScrollStart() < 0.f;
     const Rect bounds = scrollToolbar && pressed ? pressed->box : listBox;
-    if (bounds.h <= 68)
+    if (bounds.h <= railThumbHeight)
         return;
     const float fraction = scrollRailFraction(bounds, y);
     if (scrollToolbar) {
@@ -2917,7 +2906,7 @@ void DeckUi::scrubRail(float y)
 
 void DeckUi::scrubSettingsRail(float y)
 {
-    if (settingsBox.h <= 68)
+    if (settingsBox.h <= railThumbHeight)
         return;
     targetSettingsScroll(scrollRailFraction(settingsBox, y) * settingsLimit, false);
 }
@@ -2958,7 +2947,6 @@ void DeckUi::setVolume(int value)
             lastNonZeroVolume = percent;
         player.mute = percent == 0;
     }
-    volumeTime = .9f;
 }
 
 void DeckUi::adjustVolume(int delta)
@@ -2970,7 +2958,6 @@ void DeckUi::adjustVolume(int delta)
     player.adjustVolume(delta);
     if (player.volume > 0)
         lastNonZeroVolume = player.volume;
-    volumeTime = .9f;
 }
 
 void DeckUi::setMuted(bool mute)
@@ -2984,7 +2971,6 @@ void DeckUi::setMuted(bool mute)
         else if (player.volume == 0)
             player.volume = lastNonZeroVolume > 0 ? lastNonZeroVolume : 76;
     }
-    volumeTime = .9f;
 }
 
 void DeckUi::cycleStage()
@@ -3942,8 +3928,6 @@ void DeckUi::pointer(float x, float y, int phase)
         return;
     const auto item = *pressed;
     pressed.reset();
-    if (item.action == Action::Volume)
-        volumeTime = .7f;
     lastAction = item.action;
     lastData = item.data;
     releaseTime = .11f;
