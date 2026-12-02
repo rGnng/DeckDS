@@ -44,6 +44,8 @@ bool DeckUi::loadSettings(std::istream& settings, const MusicIdAliases& aliases)
     };
 
     Tab savedTab = tab;
+    std::optional<std::vector<int>> unshuffledOrder;
+    playbackScope = {};
     while (settings >> key) {
         std::string name, line;
         if (key == "playlist" && !(settings >> std::quoted(name)))
@@ -109,6 +111,14 @@ bool DeckUi::loadSettings(std::istream& settings, const MusicIdAliases& aliases)
             }
         } else if (key == "queue") {
             player.queue = readTrackList(input, true);
+        } else if (key == "unshuffledOrder") {
+            unshuffledOrder = readTrackList(input, true);
+        } else if (key == "playbackScope") {
+            PlaybackScope scope;
+            readRange(input, scope.source, static_cast<int>(Tab::Albums), static_cast<int>(Tab::Songs));
+            if (input >> scope.detail >> scope.playlist >> std::quoted(scope.group)
+                      >> std::quoted(scope.albumArtist) >> std::quoted(scope.parentArtist) >> std::quoted(scope.filter))
+                playbackScope = std::move(scope);
         } else if (key == "history") {
             player.history = readTrackList(input, true);
         } else if (key == "played") {
@@ -124,6 +134,8 @@ bool DeckUi::loadSettings(std::istream& settings, const MusicIdAliases& aliases)
         }
     }
 
+    player.restoreShuffleOrder(unshuffledOrder ? std::move(*unshuffledOrder) :
+                               player.shuffle ? player.queue : std::vector<int>{});
     setTab(static_cast<int>(savedTab));
     settleTab();
     return true;
@@ -165,6 +177,16 @@ void DeckUi::saveSettings(std::ostream& settings) const
     };
     settings << "queue";
     writeTrackList(player.queue);
+    if (player.shuffle && !player.orderBeforeShuffle().empty()) {
+        settings << "unshuffledOrder";
+        writeTrackList(player.orderBeforeShuffle());
+    }
+    if (playbackScope.source != Tab::Deck) {
+        settings << "playbackScope " << static_cast<int>(playbackScope.source) << ' ' << playbackScope.detail
+                 << ' ' << playbackScope.playlist << ' ' << std::quoted(playbackScope.group) << ' '
+                 << std::quoted(playbackScope.albumArtist) << ' ' << std::quoted(playbackScope.parentArtist) << ' '
+                 << std::quoted(playbackScope.filter) << '\n';
+    }
     settings << "history";
     writeTrackList(player.history);
     settings << "played";

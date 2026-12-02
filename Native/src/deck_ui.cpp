@@ -10,7 +10,6 @@
 #include <map>
 #include <numbers>
 #include <numeric>
-#include <random>
 #include <set>
 #include <utility>
 
@@ -203,13 +202,6 @@ bool matches(std::string_view text, std::string_view query)
     return false;
 }
 
-std::vector<int> randomOrder(std::vector<int> ids)
-{
-    static std::mt19937 rng(std::random_device{}());
-    std::shuffle(ids.begin(), ids.end(), rng);
-    return ids;
-}
-
 bool confirm(SDL_Keycode key)
 {
     return key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_Z;
@@ -374,6 +366,40 @@ std::span<const DeckUi::Action> DeckUi::catalogTools() const
     if (tab == Tab::Playlists)
         return playlists;
     return list;
+}
+
+DeckUi::PlaybackScope DeckUi::catalogPlaybackScope() const
+{
+    PlaybackScope scope;
+    if (details.empty()) {
+        scope.source = tab;
+        scope.filter = query;
+        return scope;
+    }
+    const auto groupKey = [&](const Row& row) -> std::string_view {
+        if (row.cover < 0)
+            return row.title;
+        const auto& track = player.tracks[row.cover];
+        const auto id = row.source == Tab::Albums ? track.albumId : track.artistId;
+        return id.empty() ? std::string_view(row.title) : id;
+    };
+    const auto& row = details.back().row;
+    scope.source = row.source;
+    scope.detail = true;
+    scope.playlist = row.playlist;
+    if (row.source != Tab::Playlists) {
+        scope.group = groupKey(row);
+        if (row.source == Tab::Albums && row.cover >= 0 && player.tracks[row.cover].albumId.empty())
+            scope.albumArtist = player.tracks[row.cover].albumArtist;
+        if (details.size() > 1 && details[details.size() - 2].row.source == Tab::Artists)
+            scope.parentArtist = groupKey(details[details.size() - 2].row);
+    }
+    return scope;
+}
+
+bool DeckUi::playingCatalogScope() const
+{
+    return (player.track() || !player.queue.empty()) && playbackScope == catalogPlaybackScope();
 }
 
 DeckUi::Action DeckUi::focusedCatalogTool() const
@@ -1487,6 +1513,7 @@ void DeckUi::catalog(Draw& d)
     constexpr float leftEdge = 16.f;
     constexpr float rightEdge = fullPanel.w - leftEdge;
     const auto focusedTool = focusedCatalogTool();
+    const bool shuffledScope = player.shuffle && playingCatalogScope();
     const float headerRadius = d.vfd() ? 2.f : 16.f;
     std::optional<std::pair<Rect, Rect>> headerFocus;
     const auto frameGroup = [&](Rect group) {
@@ -1516,7 +1543,8 @@ void DeckUi::catalog(Draw& d)
         const float labelSpace = labelWidth > 0.f ? (gap + labelWidth) * reveal : 0.f;
         const float iconX = zone.x + even((zone.w - iconSide - labelSpace) / 2);
         const float iconY = zone.y + even((zone.h - iconSide) / 2);
-        const auto ink = focused || primary ? p.accent : mix(p.text, p.accent, amount);
+        const bool accent = primary || (focused && action != Action::ListShuffle);
+        const auto ink = accent ? p.accent : mix(p.text, p.accent, amount);
         d.icon(glyph, {iconX, iconY, iconSide, iconSide}, ink);
         if (labelSpace > 0.f)
             d.label(label, {iconX + iconSide + gap, zone.y, labelWidth * reveal, zone.h},
@@ -1565,8 +1593,10 @@ void DeckUi::catalog(Draw& d)
         const auto actions = catalogTools();
         for (size_t i = 0; i < actions.size(); ++i) {
             const Rect zone{playback.x + i * catalogPlaybackButtonWidth, playback.y, catalogPlaybackButtonWidth, playback.h};
+            const bool active = actions[i] == Action::ListShuffle
+                ? shuffledScope : i == 0 && detail.source == Tab::Playlists;
             headerButton(playback, zone, actions[i], icons[i], labels[i], focusedTool == actions[i],
-                         detailBtnAnim[i], i == 0 && detail.source == Tab::Playlists);
+                         detailBtnAnim[i], active);
             if (i > 0)
                 divider(playback, zone.x);
         }
@@ -1671,7 +1701,7 @@ void DeckUi::catalog(Draw& d)
                 const Rect shuffle{playback.x, y, catalogPlaybackButtonWidth, controlHeight};
                 const Rect play{shuffle.x + shuffle.w, y, catalogPlaybackButtonWidth, controlHeight};
                 headerButton(playback, shuffle, Action::ListShuffle, "shuffle", "Shuffle",
-                             focusedTool == Action::ListShuffle, catBtnAnim[0]);
+                             focusedTool == Action::ListShuffle, catBtnAnim[0], shuffledScope);
                 headerButton(playback, play, Action::ListPlay, "play", "Play", focusedTool == Action::ListPlay, catBtnAnim[1]);
                 divider(playback, play.x);
             }
@@ -3075,9 +3105,6 @@ void DeckUi::scrubPosition(Action which, float x)
         activate(Action::Brightness, static_cast<int>(std::lround(step)));
     } else if (which == Action::Scrub) {
         player.seek((x - deckWave.x) / deckWave.w);
-    } else {
-        const float fraction = std::clamp((x - volumeTrack.x) / volumeTrack.w, 0.f, 1.f);
-        setVolume(static_cast<int>(std::round(fraction * 100)));
     }
 }
 
@@ -3250,9 +3277,9 @@ void DeckUi::selectRow(int index)
                 order.push_back(entry.track);
             }
         }
-        if (row.albumTrack)
-            player.shuffle = false;
-        player.playFrom(std::move(order), playIdx);
+        const auto mode = row.albumTrack ? Player::PlayOrder::InOrder : Player::PlayOrder::Current;
+        if (player.playFrom(std::move(order), playIdx, mode))
+            playbackScope = catalogPlaybackScope();
     } else {
         nextListStep = 0;
         rememberRootPosition();
@@ -3351,12 +3378,8 @@ void DeckUi::editQueueEntry(int index, bool remove)
 {
     if (index < 0 || index >= static_cast<int>(player.queue.size()))
         return;
-    auto begin = player.queue.begin();
     if (!remove) {
-        if (index > 0) {
-            std::rotate(begin, begin + index, begin + index + 1);
-            ++player.catalogRevision;
-        }
+        player.moveQueuedNext(index);
         restoreCatalogPosition(defaultCatalogPosition());
         return;
     }
@@ -3364,7 +3387,7 @@ void DeckUi::editQueueEntry(int index, bool remove)
     const auto& entries = rows();
     const int selected = selection >= 0 && selection < static_cast<int>(entries.size())
         ? entries[selection].queueIndex : -1;
-    player.queue.erase(begin + index);
+    player.queue.erase(player.queue.begin() + index);
     if (selected > index || (selected == index && index > 0 && index == static_cast<int>(player.queue.size())))
         --selection;
     ++player.catalogRevision;
@@ -3702,25 +3725,30 @@ void DeckUi::activate(Action action, int data)
     case Action::ListPlay:
     case Action::ListShuffle:
     case Action::DetailQueue: {
+        if (action == Action::ListShuffle && playingCatalogScope()) {
+            player.toggleShuffle();
+            break;
+        }
         std::vector<int> ids;
         if (!details.empty()) {
             ids = details.back().row.ids;
         } else {
+            std::vector<bool> seen(player.tracks.size());
             for (const auto& row : rows())
                 for (const int index : row.ids)
-                    if (std::ranges::find(ids, index) == ids.end())
+                    if (!seen[index]) {
+                        seen[index] = true;
                         ids.push_back(index);
+                    }
         }
-        if (ids.empty())
-            break;
         if (action == Action::DetailQueue) {
             player.append(ids);
         } else {
-            if (action == Action::ListShuffle)
-                ids = randomOrder(std::move(ids));
-            else if ((details.empty() ? tab : details.back().row.source) == Tab::Albums)
-                player.shuffle = false;
-            player.playFrom(std::move(ids));
+            const auto scope = catalogPlaybackScope();
+            const auto mode = action == Action::ListShuffle ? Player::PlayOrder::Shuffled
+                : scope.source == Tab::Albums ? Player::PlayOrder::InOrder : Player::PlayOrder::Current;
+            if (player.playFrom(std::move(ids), 0, mode))
+                playbackScope = scope;
         }
         break;
     }
@@ -3978,7 +4006,10 @@ void DeckUi::pointer(float x, float y, int phase)
                 player.chime("deck", false);
             } else if (match->action == Action::CarAudioVolume) {
                 scrubCarVolume(match->data, x);
-            } else if (match->action == Action::Scrub || match->action == Action::Volume || match->action == Action::Brightness) {
+            } else if (match->action == Action::Volume) {
+                const auto volume = volumeState();
+                volumeDragPercent = volume.silent() ? 0.f : static_cast<float>(volume.percent);
+            } else if (match->action == Action::Scrub || match->action == Action::Brightness) {
                 scrubPosition(match->action, x);
             } else if (match->action == Action::Rail) {
                 if (scrollToolbar && catalogRailLimit > 0.f)
@@ -4032,7 +4063,16 @@ void DeckUi::pointer(float x, float y, int phase)
         const bool dragFromToolbar = scrollToolbar && listPointer && (dragging || pointerStartY < listBox.y);
         if (pressed && pressed->action == Action::CarAudioVolume) {
             scrubCarVolume(pressed->data, x);
-        } else if (pressed && (pressed->action == Action::Volume || pressed->action == Action::Scrub || pressed->action == Action::Brightness)) {
+        } else if (pressed && pressed->action == Action::Volume) {
+            if (x != pointerLastX) {
+                volumeDragPercent = std::clamp(volumeDragPercent + (x - pointerLastX) * 100.f / volumeTrack.w,
+                                               0.f, 100.f);
+                const int percent = static_cast<int>(std::lround(volumeDragPercent));
+                const auto volume = volumeState();
+                if (percent != (volume.silent() ? 0 : volume.percent))
+                    setVolume(percent);
+            }
+        } else if (pressed && (pressed->action == Action::Scrub || pressed->action == Action::Brightness)) {
             scrubPosition(pressed->action, x);
         } else if (pressed && pressed->action == Action::Rail) {
             scrubRail(y);

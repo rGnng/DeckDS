@@ -66,6 +66,7 @@ void Player::setMediaLibrary(MediaLibrary library)
     queue.clear();
     history.clear();
     played.clear();
+    originalOrder.clear();
 }
 
 void Player::refreshMediaLibrary(MediaLibrary library)
@@ -114,6 +115,7 @@ std::vector<int> Player::removeMediaTracks(std::span<const std::string> ids)
     remap(queue);
     remap(history);
     remap(played);
+    remap(originalOrder);
     for (auto& playlist : playlists)
         remap(playlist.tracks);
     if (current >= 0) {
@@ -283,21 +285,41 @@ void Player::setPhoneCallActive(bool active)
     }
 }
 
-void Player::playFrom(std::vector<int> order, int index)
+bool Player::playFrom(std::vector<int> order, int index, PlayOrder mode)
 {
-    if (index < 0 || index >= static_cast<int>(order.size()) || !canPlayTrack(order[index]))
-        return;
-    if (disabledTrackCount) {
+    const bool randomStart = mode == PlayOrder::Shuffled;
+    if (randomStart) {
+        std::erase_if(order, [&](int track) { return !canPlayTrack(track); });
+        if (order.empty())
+            return false;
+        index = std::uniform_int_distribution<int>(0, static_cast<int>(order.size()) - 1)(randomSource());
+    } else if (index < 0 || index >= static_cast<int>(order.size()) || !canPlayTrack(order[index])) {
+        return false;
+    } else if (disabledTrackCount) {
         const auto disabled = [&](int track) { return !canPlayTrack(track); };
         index -= static_cast<int>(std::count_if(order.begin(), order.begin() + index, disabled));
         std::erase_if(order, disabled);
     }
+    if (mode != PlayOrder::Current)
+        shuffle = randomStart;
+
+    const int selected = order[index];
     played.clear();
-    history.assign(order.begin(), order.begin() + index);
-    queue.assign(order.begin() + index + 1, order.end());
-    if (shuffle)
+    if (randomStart) {
+        history.clear();
+        queue = order;
+        queue.erase(queue.begin() + index);
+    } else {
+        history.assign(order.begin(), order.begin() + index);
+        queue.assign(order.begin() + index + 1, order.end());
+    }
+    originalOrder.clear();
+    if (shuffle) {
+        originalOrder = std::move(order);
         std::shuffle(queue.begin(), queue.end(), randomSource());
-    selectTrack(order[index], true);
+    }
+    selectTrack(selected, true);
+    return true;
 }
 
 void Player::playNow(int trackIndex)
@@ -372,13 +394,33 @@ void Player::makeNext(int trackIndex)
     if (!canPlayTrack(trackIndex) || trackIndex == current)
         return;
     const auto queued = std::ranges::find(queue, trackIndex);
-    if (queued == queue.end())
+    if (queued == queue.end()) {
         queue.insert(queue.begin(), trackIndex);
-    else if (queued != queue.begin())
-        std::rotate(queue.begin(), queued, queued + 1);
-    else
+        prioritizeInOriginalOrder(trackIndex);
+        ++catalogRevision;
+    } else {
+        moveQueuedNext(static_cast<int>(queued - queue.begin()));
+    }
+}
+
+void Player::moveQueuedNext(int index)
+{
+    if (index <= 0 || index >= static_cast<int>(queue.size()))
         return;
+    prioritizeInOriginalOrder(queue[index]);
+    std::rotate(queue.begin(), queue.begin() + index, queue.begin() + index + 1);
     ++catalogRevision;
+}
+
+void Player::prioritizeInOriginalOrder(int index)
+{
+    if (!shuffle)
+        return;
+    const auto found = std::ranges::find(originalOrder, index);
+    if (found == originalOrder.end())
+        originalOrder.insert(originalOrder.begin(), index);
+    else
+        std::rotate(originalOrder.begin(), found, found + 1);
 }
 
 void Player::append(const std::vector<int>& ids)
@@ -387,6 +429,8 @@ void Player::append(const std::vector<int>& ids)
         if (canPlayTrack(index) && index != current &&
             std::ranges::find(queue, index) == queue.end()) {
             queue.push_back(index);
+            if (shuffle)
+                originalOrder.push_back(index);
             ++catalogRevision;
         }
 }
@@ -422,10 +466,37 @@ void Player::toggleStar(int index)
 void Player::toggleShuffle()
 {
     shuffle = !shuffle;
-    if (shuffle && queue.size() > 1) {
+    if (shuffle) {
+        originalOrder = history;
+        if (track())
+            originalOrder.push_back(current);
+        originalOrder.insert(originalOrder.end(), queue.begin(), queue.end());
         std::shuffle(queue.begin(), queue.end(), randomSource());
-        ++catalogRevision;
+    } else {
+        // Restore only entries still in Up Next, including duplicate tracks and queue edits.
+        std::unordered_map<int, size_t> pending;
+        for (const int index : queue)
+            ++pending[index];
+        std::vector<int> ordered;
+        ordered.reserve(queue.size());
+        for (const auto* sequence : {&originalOrder, &queue}) {
+            for (const int index : *sequence) {
+                const auto found = pending.find(index);
+                if (found != pending.end() && found->second > 0) {
+                    ordered.push_back(index);
+                    --found->second;
+                }
+            }
+        }
+        queue = std::move(ordered);
+        originalOrder.clear();
     }
+    ++catalogRevision;
+}
+
+void Player::restoreShuffleOrder(std::vector<int> order)
+{
+    originalOrder = shuffle ? std::move(order) : std::vector<int>{};
 }
 
 void Player::resetAudio(bool flushStream)

@@ -39,6 +39,8 @@ struct Playlist {
 
 class Player {
 public:
+    enum class PlayOrder { Current, InOrder, Shuffled };
+
     Player();
     ~Player();
     Player(const Player&) = delete;
@@ -72,12 +74,13 @@ public:
     void pause();
     void setPhoneCallActive(bool active);
     bool callInProgress() const { return phoneCallActive; }
-    void playFrom(std::vector<int> order, int index = 0);
+    bool playFrom(std::vector<int> order, int index = 0, PlayOrder mode = PlayOrder::Current);
     void playNow(int trackIndex);
     void playQueued(int index);
     int next();
     void previous();
     void makeNext(int trackIndex);
+    void moveQueuedNext(int index);
     void append(const std::vector<int>& ids);
     void seek(float fraction);
     void seekSeconds(float delta);
@@ -88,6 +91,8 @@ public:
     bool outputReady() const;
     void toggleStar(int index);
     void toggleShuffle();
+    const std::vector<int>& orderBeforeShuffle() const { return originalOrder; }
+    void restoreShuffleOrder(std::vector<int> order);
     void chime(std::string_view cue);
     void chime(std::string_view cue, bool release);
     int librarySize() const;
@@ -104,6 +109,7 @@ private:
     unsigned mediaLibraryRevision = 0;
     int disabledTrackCount = 0;
     std::vector<MediaFile> mediaFiles;
+    std::vector<int> originalOrder;
     std::unique_ptr<MediaPlayback> mediaPlayback;
     MediaPlayback::Snapshot currentMedia;
     struct Tone { std::span<const float> samples; int age; };
@@ -121,6 +127,7 @@ private:
     int queuedFrames(SDL_AudioStream* stream) const;
     void feedAudio();
     void recordPlayed();
+    void prioritizeInOriginalOrder(int index);
     void selectTrack(int index, bool play);
     int advance(bool play);
     void stop();

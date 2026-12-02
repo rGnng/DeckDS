@@ -174,6 +174,14 @@ private:
         Row row;
         CatalogPosition parent;
     };
+    struct PlaybackScope {
+        Tab source = Tab::Deck;
+        bool detail = false;
+        int playlist = -1;
+        std::string group, albumArtist, parentArtist, filter;
+
+        bool operator==(const PlaybackScope&) const = default;
+    };
     struct Option {
         std::string label, value;
         std::string_view icon;
@@ -265,6 +273,7 @@ private:
     QueuePart contextQueuePart = QueuePart::None;
     std::string armedBluetoothDevice;
     std::vector<Detail> details;
+    PlaybackScope playbackScope;
     std::array<CatalogPosition, 6> rootPositions{};
     std::vector<Hit> hits;
     std::optional<Hit> pressed;
@@ -272,6 +281,7 @@ private:
     int lastData = 0;
     float releaseTime = 0, pressTime = 0, keyPressTime = 0;
     float pointerStartX = 0, pointerStartY = 0, pointerLastX = 0, pointerLastY = 0;
+    float volumeDragPercent = 0;
     std::string_view pressVoice;
     struct HeldKey {
         std::string_view voice;
@@ -300,6 +310,8 @@ private:
     std::vector<SortSpec> sortSpecsFor(Tab which) const;
     SortSpec activeSortSpec() const;
     std::span<const Action> catalogTools() const;
+    PlaybackScope catalogPlaybackScope() const;
+    bool playingCatalogScope() const;
     Action focusedCatalogTool() const;
     RootCatalog* rootCatalog() const;
     bool rootCatalogCurrent(const RootCatalog& root) const;
