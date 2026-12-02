@@ -23,10 +23,16 @@ constexpr auto speakerName = "Demo Speaker";
 
 #if defined(DECKDS_BLUEZ)
 #include <gio/gio.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
+#include <array>
+#include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <future>
 #include <mutex>
+#include <span>
 #include <optional>
 #include <thread>
 
@@ -39,6 +45,129 @@ constexpr auto deviceInterface = "org.bluez.Device1";
 constexpr auto objectManager = "org.freedesktop.DBus.ObjectManager";
 constexpr auto stereoSink = "0000110b-0000-1000-8000-00805f9b34fb";
 constexpr auto stereoSource = "0000110a-0000-1000-8000-00805f9b34fb";
+constexpr double batteryRefreshInterval = 60;
+
+constexpr std::array<guint8, 6> airPodsBatteryHeader{0x04, 0, 0x04, 0, 0x04, 0};
+
+bool startsWith(std::span<const guint8> packet, std::span<const guint8> prefix)
+{
+    return packet.size() >= prefix.size() && std::ranges::equal(packet.first(prefix.size()), prefix);
+}
+
+std::optional<int> airPodsEarbudPercent(std::span<const guint8> packet)
+{
+    constexpr size_t countOffset = airPodsBatteryHeader.size();
+    constexpr size_t entriesOffset = countOffset + 1;
+    constexpr size_t entrySize = 5;
+    if (!startsWith(packet, airPodsBatteryHeader) || packet.size() < entriesOffset ||
+        packet[countOffset] > (packet.size() - entriesOffset) / entrySize)
+        return std::nullopt;
+
+    std::optional<int> percent;
+    for (size_t i = 0; i < packet[countOffset]; ++i) {
+        const auto entry = packet.subspan(entriesOffset + i * entrySize, entrySize);
+        const auto component = entry[0];
+        const auto status = entry[3];
+        if ((component == 1 || component == 2 || component == 4) && status >= 1 && status <= 3 && entry[2] <= 100)
+            percent = std::min(percent.value_or(100), static_cast<int>(entry[2]));
+    }
+    return percent;
+}
+
+std::optional<int> readAirPodsBattery(GVariant* device, GCancellable* cancel)
+{
+    constexpr std::string_view accessoryUuid = "74ec2172-0bad-4d01-8f77-997b2be0722a";
+    const Variant uuids(g_variant_lookup_value(device, "UUIDs", G_VARIANT_TYPE_STRING_ARRAY), g_variant_unref);
+    const char* address = nullptr;
+    if (!uuids || !g_variant_lookup(device, "Address", "&s", &address) || g_cancellable_is_cancelled(cancel))
+        return std::nullopt;
+    GVariantIter iter;
+    g_variant_iter_init(&iter, uuids.get());
+    const char* uuid = nullptr;
+    while (g_variant_iter_next(&iter, "&s", &uuid) && uuid != accessoryUuid) {}
+    if (!uuid || uuid != accessoryUuid)
+        return std::nullopt;
+
+    // Linux's sockaddr_l2 layout for a BR/EDR socket.
+    struct L2capAddress {
+        sa_family_t family = AF_BLUETOOTH;
+        guint16 psm = GUINT16_TO_LE(0x1001);
+        guint8 address[6]{};
+        guint16 cid = 0;
+        guint8 addressType = 0;
+    } remote;
+    static_assert(sizeof(L2capAddress) == 14);
+    auto& bytes = remote.address;
+    if (std::sscanf(address, "%2hhx:%2hhx:%2hhx:%2hhx:%2hhx:%2hhx",
+                    &bytes[5], &bytes[4], &bytes[3], &bytes[2], &bytes[1], &bytes[0]) != 6)
+        return std::nullopt;
+
+    constexpr int l2capProtocol = 0;
+    const int fd = socket(AF_BLUETOOTH, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, l2capProtocol);
+    if (fd < 0)
+        return std::nullopt;
+    struct SocketCloser {
+        int fd;
+        ~SocketCloser() { close(fd); }
+    } socketCloser{fd};
+    GPollFD cancelled{};
+    if (!g_cancellable_make_pollfd(cancel, &cancelled))
+        return std::nullopt;
+    struct CancelFdRelease {
+        GCancellable* cancel;
+        ~CancelFdRelease() { g_cancellable_release_fd(cancel); }
+    } cancelFdRelease{cancel};
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::seconds(4);
+    const auto wait = [&](gushort events) {
+        for (;;) {
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            if (remaining <= 0)
+                return false;
+            GPollFD pollFds[]{{fd, events, 0}, cancelled};
+            const int ready = g_poll(pollFds, 2, static_cast<int>(remaining));
+            if (ready < 0 && errno == EINTR)
+                continue;
+            return ready > 0 && !pollFds[1].revents && (pollFds[0].revents & events);
+        }
+    };
+    if (connect(fd, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) != 0) {
+        int error = 0;
+        socklen_t size = sizeof(error);
+        if (errno != EINPROGRESS || !wait(G_IO_OUT) ||
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0 || error != 0)
+            return std::nullopt;
+    }
+
+    // Accessory handshake and battery notifications are documented by LibrePods.
+    constexpr std::array<guint8, 16> hello{0, 0, 4, 0, 1, 0, 2};
+    constexpr std::array<guint8, 14> features{4, 0, 4, 0, 0x4d, 0, 0xd7};
+    constexpr std::array<guint8, 10> subscribe{4, 0, 4, 0, 0x0f, 0, 0xff, 0xff, 0xff, 0xff};
+    constexpr std::array<guint8, 4> helloAck{1, 0, 4, 0};
+    constexpr std::array<guint8, 6> featuresAck{4, 0, 4, 0, 0x2b, 0};
+    const auto sendPacket = [&](std::span<const guint8> packet) {
+        return wait(G_IO_OUT) && send(fd, packet.data(), packet.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(packet.size());
+    };
+    if (!sendPacket(hello))
+        return std::nullopt;
+    std::array<guint8, 2048> buffer{};
+    while (wait(G_IO_IN)) {
+        const auto received = recv(fd, buffer.data(), buffer.size(), 0);
+        if (received <= 0)
+            break;
+        const auto packet = std::span(buffer).first(static_cast<size_t>(received));
+        if (startsWith(packet, helloAck)) {
+            if (!sendPacket(features))
+                break;
+        } else if (startsWith(packet, featuresAck)) {
+            if (!sendPacket(subscribe))
+                break;
+        } else if (const auto charge = airPodsEarbudPercent(packet)) {
+            return charge;
+        }
+    }
+    return std::nullopt;
+}
 
 Variant call(GDBusConnection* bus, const char* path, const char* interface, const char* method,
              GCancellable* cancel, int timeout = 2500, GVariant* args = nullptr)
@@ -185,7 +314,8 @@ std::string poweredAdapter(GVariant* objects)
     return {};
 }
 
-std::vector<BluetoothPairing::Device> audioDevices(GVariant* objects, const std::string& adapter, bool pairedOnly = false)
+std::vector<BluetoothPairing::Device> audioDevices(GVariant* objects, const std::string& adapter,
+                                                  bool pairedOnly = false, GCancellable* batteryRead = nullptr)
 {
     std::vector<BluetoothPairing::Device> devices;
     if (!objects)
@@ -224,6 +354,8 @@ std::vector<BluetoothPairing::Device> audioDevices(GVariant* objects, const std:
                 guchar percent = 0;
                 if (battery && g_variant_lookup(battery.get(), "Percentage", "y", &percent) && percent <= 100)
                     audio.batteryPercent = percent;
+                else if (paired && batteryRead)
+                    audio.batteryPercent = readAirPodsBattery(device.get(), batteryRead);
             }
         }
     }
@@ -322,7 +454,7 @@ struct BluetoothPairing::Operation {
                 Result listed{State::Idle};
                 if (initial) {
                     listed.pairedDevices = adapter.empty() ? std::vector<Device>{} :
-                        audioDevices(initial.get(), adapter, true);
+                        audioDevices(initial.get(), adapter, true, cancel.get());
                 }
                 reply.set_value(std::move(listed));
                 return;
@@ -500,10 +632,10 @@ void BluetoothPairing::update(double dt)
         if (!connected.id.empty() && !busy()) {
             batteryRefreshTime = std::max(0.0, batteryRefreshTime - dt);
             if (!operation && batteryRefreshTime == 0) {
-                // ListPaired reads the D-Bus snapshot without starting radio discovery.
+                // Refresh connected accessories without starting radio discovery.
                 operation = std::make_unique<Operation>(Operation::Kind::ListPaired);
                 readingBatteries = true;
-                batteryRefreshTime = 15;
+                batteryRefreshTime = batteryRefreshInterval;
             }
         }
         if (!operation)
@@ -538,7 +670,7 @@ void BluetoothPairing::update(double dt)
             });
             const auto selected = active != found.end() ? active : std::ranges::find(found, true, &Device::connected);
             connected = selected != found.end() ? *selected : Device{};
-            batteryRefreshTime = 15;
+            batteryRefreshTime = batteryRefreshInterval;
         }
         if (result.paired) {
             pending.paired = true;
