@@ -106,7 +106,7 @@ private:
     enum class WifiMode { Off, OffWithBluetooth, On };
     WifiMode wifiMode = WifiMode::On;
     enum class Action {
-        None, Tab, Settings, Context, Scrub, Previous, Play, Next, Star, Volume, Mute, Output,
+        None, Tab, TabStep, Settings, Context, Scrub, Previous, Play, Next, Star, Volume, Mute, Output,
         Stage, Shuffle, Repeat, Album, ClearSearch, Search, Grid, Order, NewPlaylist, CreatePlaylist,
         ListPlay, ListShuffle, Row, RowMenu, Back, Rail, SettingsRail, OutputRail, Option, Key,
         DetailQueue, Brightness, BluetoothUnpair, CarSettings, CarAudio, CarAudioToggle, CarAudioVolume, CarPlay,
@@ -122,7 +122,12 @@ private:
         std::string_view label, ascLabel, descLabel;
         bool alphaMode, defaultAsc;
     };
-    struct Hit { Rect box; Action action; int data; };
+    struct Hit {
+        Rect box;
+        Action action;
+        int data;
+        bool contains(float x, float y) const;
+    };
     struct LayoutHeader { float y; std::string text; bool discDivider; };
     struct Row {
         std::string title, subtitle;
@@ -178,6 +183,11 @@ private:
 
     static constexpr int brightnessLevels[] = {15, 30, 45, 60, 75, 90, 100};
     static constexpr Rect deckPlaybackCard{16, 92, 992, 428};
+    static constexpr float tabBarHeight = 76.f, tabBarRadius = 16.f;
+    static constexpr Rect tabBarFrame{deckPlaybackCard.x, -tabBarRadius, deckPlaybackCard.w,
+                                      tabBarHeight + tabBarRadius};
+    static constexpr float tabActiveWidth = 292.f;
+    static constexpr float tabInactiveWidth = (deckPlaybackCard.w - tabActiveWidth) / 5;
     static constexpr float deckWaveTop = 166.f;
     static constexpr float deckTransportTop = 348.f;
     static constexpr Rect deckWave{deckPlaybackCard.x, deckWaveTop, deckPlaybackCard.w,
@@ -202,7 +212,8 @@ private:
     float waveformLoadProgress = 1.f;
     float deckPlayheadOpacity = 0.f;
     float lastPlayheadProgress = 0.f;
-    std::array<float, 6> tabWidths{260, 108, 108, 108, 108, 108};
+    std::array<float, 6> tabWidths{tabActiveWidth, tabInactiveWidth, tabInactiveWidth,
+                                   tabInactiveWidth, tabInactiveWidth, tabInactiveWidth};
     std::array<float, 6> tabStart = tabWidths;
     std::array<Rect, 6> tabRects{};
     bool tabSliding = false, tabSlideMoved = false, tabSlideCommitted = false;

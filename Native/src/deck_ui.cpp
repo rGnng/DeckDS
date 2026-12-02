@@ -54,8 +54,6 @@ enum SettingsRow {
     LibraryScanRow,
 };
 constexpr Rect fullPanel{0, 0, 1024, 768};
-constexpr float tabBarHeight = 76.f;
-constexpr float tabShoulderWidth = 88.f;
 constexpr Rect railBox{944, 0, 64, 0};
 const std::vector<std::string> dotRailTicks(5, ".");
 constexpr float railThumbHeight = railBox.w;
@@ -475,7 +473,7 @@ void DeckUi::update(double dt)
         queueLabelTime = std::min(queueLabelHold + queueLabelFlip, queueLabelTime + step);
     const int visualTab = tabSliding ? slideTab : static_cast<int>(tab);
     for (int i = 0; i < 6; ++i)
-        tabWidths[i] = std::lerp(tabStart[i], i == visualTab ? 260.f : 108.f, smooth(tabTime));
+        tabWidths[i] = std::lerp(tabStart[i], i == visualTab ? tabActiveWidth : tabInactiveWidth, smooth(tabTime));
 
     if (tabSliding && tabSlideMoved && !tabSlideCommitted) {
         tabSlideDwell += step;
@@ -723,6 +721,22 @@ void DeckUi::lower(Draw& d)
         d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
 }
 
+bool DeckUi::Hit::contains(float x, float y) const
+{
+    if (!inside(box, x, y))
+        return false;
+    if (action != Action::TabStep)
+        return true;
+
+    const bool left = data < 0;
+    const float edge = left ? tabBarFrame.x : tabBarFrame.x + tabBarFrame.w;
+    if (left ? x < edge : x >= edge)
+        return true;
+    const float dx = tabBarRadius - std::abs(x - edge);
+    const float dy = y - (tabBarHeight - tabBarRadius);
+    return dy > 0.f && dx * dx + dy * dy > tabBarRadius * tabBarRadius;
+}
+
 void DeckUi::hit(Rect r, Action action, int data)
 {
     if (hitClip) {
@@ -822,40 +836,31 @@ void DeckUi::tabs(Draw& d)
 {
     const auto& p = d.p();
     constexpr float edge = 2.f;
-    constexpr float radius = 16.f;
     constexpr float panelHeight = tabBarHeight - edge;
-    constexpr float rightShoulderX = fullPanel.w - tabShoulderWidth;
-    constexpr Rect frame{0, -radius, fullPanel.w, tabBarHeight + radius};
-    const auto interior = inset(frame, edge);
-    d.round(frame, radius, p.border);
-    d.round(interior, radius - edge, p.elevated);
-    const int current = static_cast<int>(tab);
-    const int visualTab = tabSliding ? slideTab : current;
+    constexpr float right = tabBarFrame.x + tabBarFrame.w;
+    constexpr Rect leftZone{0, 0, tabBarFrame.x + tabBarRadius, tabBarHeight};
+    constexpr Rect rightZone{right - tabBarRadius, 0, fullPanel.w - right + tabBarRadius, tabBarHeight};
+    const auto interior = inset(tabBarFrame, edge);
+    const auto paintEdgeZone = [&](Rect box, int direction) {
+        const bool down = (pressed && pressed->action == Action::TabStep && pressed->data == direction) ||
+                          isUiHeld(Action::TabStep, direction);
+        const float amount = down ? 1.f : activePressAmount(Action::TabStep, direction, box);
+        if (amount > 0.f)
+            d.rect(box, alpha(p.accent, .7f * amount));
+    };
+    paintEdgeZone(leftZone, -1);
+    paintEdgeZone(rightZone, 1);
+    d.round(tabBarFrame, tabBarRadius, p.border);
+    d.round(interior, tabBarRadius - edge, p.elevated);
+
+    const int visualTab = tabSliding ? slideTab : static_cast<int>(tab);
     constexpr float iconSize = 32.f;
     constexpr float iconGap = 8.f;
-    const auto shoulder = [&](float left, int target, std::string_view label) {
-        const Rect box{left, 0, tabShoulderWidth, tabBarHeight};
-        const Rect face{left, 0, box.w, panelHeight};
-        hit(box, Action::Tab, target);
-        const bool available = target >= 0 && target < 6;
-        const bool down = (pressed && pressed->action == Action::Tab &&
-                           inside(box, pointerStartX, pointerStartY)) || isUiHeld(Action::Tab, target);
-        const float amount = down ? 1.f : activePressAmount(Action::Tab, target, box);
-        const auto fill = available ? p.card : p.elevated;
-        const auto ink = available ? mix(p.dim, p.accent, amount) : alpha(p.dim, .35f);
-        d.clip(face);
-        d.round(interior, radius - edge, mix(fill, p.raised, amount));
-        d.unclip();
-        d.label(label, face, Size::Sub, ink, Face::Display, Align::Center, true);
-    };
-    shoulder(0, current - 1, "L1");
-    shoulder(rightShoulderX, current + 1, "R1");
-
-    float x = tabShoulderWidth;
+    float x = tabBarFrame.x;
     for (int i = 0; i < 6; ++i) {
         const float left = even(x);
-        x += tabWidths[i] + 8.f;
-        const float width = even(x) - left;
+        x += tabWidths[i];
+        const float width = (i == 5 ? right : even(x)) - left;
         const Rect box{left, 0, width, tabBarHeight};
         tabRects[i] = box;
         hit(box, Action::Tab, i);
@@ -863,7 +868,7 @@ void DeckUi::tabs(Draw& d)
         const bool isActive = i == visualTab;
         if (isActive) {
             const std::string_view tabLabel = tabNames[i];
-            d.rect(face, tabSliding ? p.raised : p.card);
+            fillCardZone(d, face, interior, tabBarRadius - edge, tabSliding ? p.raised : p.card);
             const float nameW = std::min(d.textWidth(tabLabel, Size::Sub, Face::Display, true), face.w - 60);
             const bool showText = face.w >= 170;
             const bool queueTab = i == static_cast<int>(Tab::Queue) && tab == Tab::Queue;
@@ -898,9 +903,10 @@ void DeckUi::tabs(Draw& d)
                                iconSize, iconSize}, p.dim);
         }
     }
-    for (const auto& box : tabRects)
-        d.rect({box.x - edge / 2, 0, edge, tabBarHeight}, p.border);
-    d.rect({rightShoulderX - edge / 2, 0, edge, tabBarHeight}, p.border);
+    for (size_t i = 1; i < tabRects.size(); ++i)
+        d.rect({tabRects[i].x - edge / 2, 0, edge, panelHeight}, p.border);
+    hit(leftZone, Action::TabStep, -1);
+    hit(rightZone, Action::TabStep, 1);
 }
 
 void DeckUi::transport(Draw& d)
@@ -2312,20 +2318,20 @@ void DeckUi::settingsUi(Draw& d)
 {
     const auto& p = d.p();
     constexpr float edge = 2.f;
-    constexpr float headerRadius = 16.f;
     constexpr Rect cover{0, 0, fullPanel.w, tabBarHeight};
-    constexpr Rect headerFrame{0, -headerRadius, cover.w, cover.h + headerRadius};
-    constexpr Rect close{cover.w - tabShoulderWidth, 0, tabShoulderWidth, cover.h};
-    const auto interior = inset(headerFrame, edge);
+    constexpr float closeWidth = 88.f;
+    constexpr Rect close{tabBarFrame.x + tabBarFrame.w - closeWidth, 0, closeWidth, tabBarHeight};
+    const auto interior = inset(tabBarFrame, edge);
     hits.clear();
     d.rect(cover, p.bg);
-    d.frame(headerFrame, headerRadius, p.elevated, p.border, edge);
+    d.round(tabBarFrame, tabBarRadius, p.border);
+    d.round(interior, tabBarRadius - edge, p.elevated);
     const auto headerButton = [&](Rect zone, Action action) {
         hit(zone, action);
         const bool down = (pressed && pressed->action == action && !dragging) || isUiHeld(action, 0);
         const float press = down ? 1.f : activePressAmount(action, 0, zone);
         if (press > 0.f)
-            fillCardZone(d, zone, interior, headerRadius - edge, mix(p.elevated, p.raised, press));
+            fillCardZone(d, zone, interior, tabBarRadius - edge, mix(p.elevated, p.raised, press));
         d.rect({zone.x - edge / 2, zone.y, edge, cover.h - edge}, p.border);
         return mix(p.text, p.accent, press);
     };
@@ -2333,7 +2339,8 @@ void DeckUi::settingsUi(Draw& d)
     const auto closeInk = headerButton(close, Action::Back);
     d.icon("close", {close.x + (close.w - iconSize) / 2, (close.h - edge - iconSize) / 2, iconSize, iconSize},
            closeInk);
-    d.label("Settings", {24, 0, 480, cover.h - edge}, Size::Title, p.text, Face::Display, Align::Left, true);
+    d.label("Settings", {tabBarFrame.x + 24, 0, 480, cover.h - edge},
+            Size::Sub, p.text, Face::Display, Align::Left, true);
     const float radius = d.vfd() ? 2.f : 16.f;
     if (carPlayAvailable) {
         constexpr float width = 174.f;
@@ -3179,8 +3186,9 @@ void DeckUi::setTab(int index, bool deferList)
     if (tab == Tab::Queue)
         queueLabelTime = 0.f;
     if (deferList && (index != old || tabContent != TabContent::Ready)) {
-        std::erase_if(hits, [](const Hit& hit) { return hit.action != Action::Tab; });
-        if (pressed && pressed->action != Action::Tab)
+        const auto tabAction = [](Action action) { return action == Action::Tab || action == Action::TabStep; };
+        std::erase_if(hits, [&](const Hit& hit) { return !tabAction(hit.action); });
+        if (pressed && !tabAction(pressed->action))
             pressed.reset();
         listPointer = false;
         settleToolbarAfterWheel = false;
@@ -3562,6 +3570,7 @@ void DeckUi::activate(Action action, int data)
     releaseTime = .11f;
     switch (action) {
     case Action::Tab: setTab(data, true); return;
+    case Action::TabStep: setTab(static_cast<int>(tab) + data, true); return;
     case Action::Settings: openSheet(Sheet::Settings); break;
     case Action::CarSettings: showCarSettings(false); break;
     case Action::CarAudio:
@@ -3950,18 +3959,12 @@ void DeckUi::pointer(float x, float y, int phase)
             targetScroll(scroll, false);
 
         const auto match = std::find_if(hits.rbegin(), hits.rend(), [=](const Hit& hit) {
-            return inside(hit.box, x, y);
+            return hit.contains(x, y);
         });
         if (match != hits.rend()) {
             pressed = *match;
-            if (pressed->action == Action::Tab && y < tabBarHeight) {
-                if (x < tabShoulderWidth)
-                    pressed->data = static_cast<int>(tab) - 1;
-                else if (x >= fullPanel.w - tabShoulderWidth)
-                    pressed->data = static_cast<int>(tab) + 1;
-            }
             pressVoice = voiceFor(match->action, match->data);
-            if (pressed->action == Action::Tab && pressed->data >= 0 && pressed->data < 6 && y < tabBarHeight) {
+            if (pressed->action == Action::Tab && y < tabBarHeight) {
                 tabSliding = true;
                 slideTab = pressed->data;
                 tabSlideDwell = 0;
@@ -3982,8 +3985,6 @@ void DeckUi::pointer(float x, float y, int phase)
                 scrubSettingsRail(y);
             } else if (match->action == Action::OutputRail) {
                 scrubOutputRail(y);
-            } else if (pressed->action == Action::Tab && (pressed->data < 0 || pressed->data >= 6)) {
-                player.chime("bump");
             } else {
                 player.chime(pressVoice, false);
             }
@@ -4088,12 +4089,10 @@ void DeckUi::pointer(float x, float y, int phase)
     lastAction = item.action;
     lastData = item.data;
     releaseTime = .11f;
-    if (!dragging && !held && inside(item.box, x, y) &&
+    if (!dragging && !held && item.contains(x, y) &&
         item.action != Action::Scrub && item.action != Action::Volume &&
         item.action != Action::Rail && item.action != Action::SettingsRail && item.action != Action::OutputRail &&
         item.action != Action::Brightness && item.action != Action::CarAudioVolume) {
-        if (item.action == Action::Tab && (item.data < 0 || item.data >= 6))
-            return;
         const bool isStarOption = item.action == Action::Option &&
             ((sheet == Sheet::Track && item.data >= 0 && item.data < static_cast<int>(options().size()) &&
               options()[item.data].id == OptStar) ||
@@ -4108,6 +4107,10 @@ std::string_view DeckUi::voiceFor(Action action, int data) const
 {
     switch (action) {
     case Action::Tab: return "deck";
+    case Action::TabStep: {
+        const int target = static_cast<int>(tab) + data;
+        return target >= 0 && target < 6 ? "deck" : "NONE";
+    }
     case Action::Play: return player.playing ? "pause" : "play";
     case Action::Stage: return "stage";
     case Action::Back:
@@ -4788,9 +4791,10 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
     }
     if (value == SDLK_Q || value == SDLK_E) {
         if (!repeated) {
-            const int cur = static_cast<int>(tab);
-            const int index = cur + (value == SDLK_Q ? -1 : 1);
-            holdAction(index >= 0 && index < 6 ? "deck" : "NONE", Action::Tab, index);
+            const int direction = value == SDLK_Q ? -1 : 1;
+            const int target = static_cast<int>(tab) + direction;
+            beginTwoStep(voiceFor(Action::TabStep, direction), Action::TabStep, direction,
+                         [this, target] { setTab(target, true); });
         }
         return;
     }
@@ -5127,8 +5131,6 @@ void DeckUi::configureSnapshot(int preset)
     stage = TopView::Cover;
     setTab(0);
     rootPositions = {};
-    for (int i = 0; i < 6; ++i)
-        tabWidths[i] = (i == 0 ? 260.f : 108.f);
 
     switch (preset) {
     case 1: // Albums toolbar with Play focused
@@ -5228,7 +5230,7 @@ void DeckUi::settleTab()
     tabTime = 1.f;
     deckProgressTransition = tab == Tab::Deck ? 2.f : 0.f;
     for (int i = 0; i < 6; ++i)
-        tabWidths[i] = (i == static_cast<int>(tab) ? 260.f : 108.f);
+        tabWidths[i] = (i == static_cast<int>(tab) ? tabActiveWidth : tabInactiveWidth);
     tabStart = tabWidths;
     rowsValid = false;
 }
