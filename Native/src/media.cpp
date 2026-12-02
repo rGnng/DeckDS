@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <fstream>
 #include <iterator>
 #include <limits>
 #include <mutex>
@@ -102,6 +103,100 @@ int positivePrefix(std::string_view value, int fallback = 0)
     return result.ec == std::errc{} && number > 0 ? number : fallback;
 }
 
+struct PositionTag {
+    int number = 0, total = 0;
+};
+
+PositionTag positionTag(std::string_view text)
+{
+    const auto number = [](std::string_view value) {
+        const auto start = value.find_first_not_of(" \t\r\n");
+        return start == std::string_view::npos ? 0 : positivePrefix(value.substr(start));
+    };
+    const auto slash = text.find('/');
+    return {number(text.substr(0, slash)), slash == std::string_view::npos ? 0 : number(text.substr(slash + 1))};
+}
+
+struct Mp4Positions {
+    std::optional<PositionTag> track, disc;
+};
+
+std::optional<Mp4Positions> readMp4Positions(const std::filesystem::path& path, const std::stop_token& stop)
+{
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    const auto end = input.tellg();
+    if (end < 0)
+        return std::nullopt;
+
+    struct Box { uint64_t payload, end; };
+    const auto bigEndian = [](const char* data, size_t size) {
+        uint64_t value = 0;
+        for (size_t i = 0; i < size; ++i)
+            value = (value << 8) | static_cast<unsigned char>(data[i]);
+        return value;
+    };
+    const auto find = [&](Box parent, std::string_view type) -> std::optional<Box> {
+        for (uint64_t offset = parent.payload; offset <= parent.end && parent.end - offset >= 8 &&
+                                               !stop.stop_requested();) {
+            char header[16]{};
+            input.seekg(static_cast<std::streamoff>(offset));
+            if (!input.read(header, 8))
+                break;
+            uint64_t size = bigEndian(header, 4);
+            uint64_t headerSize = 8;
+            if (size == 1) {
+                if (parent.end - offset < 16 || !input.read(header + 8, 8))
+                    break;
+                size = bigEndian(header + 8, 8);
+                headerSize = 16;
+            } else if (size == 0) {
+                size = parent.end - offset;
+            }
+            if (size < headerSize || size > parent.end - offset)
+                break;
+            if (std::string_view(header + 4, 4) == type)
+                return Box{offset + headerSize, offset + size};
+            offset += size;
+        }
+        return std::nullopt;
+    };
+    const auto movie = find({0, static_cast<uint64_t>(end)}, "moov");
+    if (!movie)
+        return std::nullopt;
+    const auto userData = find(*movie, "udta");
+    auto metadata = userData ? find(*userData, "meta") : std::nullopt;
+    if (!metadata)
+        metadata = find(*movie, "meta");
+    const auto items = metadata && metadata->end - metadata->payload >= 4
+        ? find({metadata->payload + 4, metadata->end}, "ilst") : std::nullopt;
+    if (!items)
+        return input && !stop.stop_requested() ? std::optional(Mp4Positions{}) : std::nullopt;
+
+    const auto readTextPosition = [&](std::string_view name) -> std::optional<PositionTag> {
+        const auto item = find(*items, name);
+        const auto data = item ? find(*item, "data") : std::nullopt;
+        if (!data)
+            return std::nullopt;
+        constexpr size_t dataHeader = 8;
+        char buffer[dataHeader + 64]{};
+        const auto size = data->end - data->payload;
+        if (size <= dataHeader || size > sizeof(buffer))
+            return std::nullopt;
+        input.seekg(static_cast<std::streamoff>(data->payload));
+        // Some tag writers store UTF-8 text here. FFmpeg reads these atoms as binary pairs.
+        if (!input.read(buffer, static_cast<std::streamsize>(size)) || bigEndian(buffer, 4) != 1)
+            return std::nullopt;
+        return positionTag({buffer + dataHeader, static_cast<size_t>(size) - dataHeader});
+    };
+    const Mp4Positions positions{readTextPosition("trkn"), readTextPosition("disk")};
+    return input && !stop.stop_requested() ? std::optional(positions) : std::nullopt;
+}
+
+bool isMp4(const AVFormatContext& file)
+{
+    return std::string_view(file.iformat->name).starts_with("mov,");
+}
+
 std::string modificationTime(std::filesystem::file_time_type stamp)
 {
     const auto time = std::filesystem::file_time_type::clock::to_sys(stamp);
@@ -183,8 +278,12 @@ bool readMetadata(const std::filesystem::path& path, MediaFile& media, const std
         media.artist = media.albumArtist.empty() ? "Unknown Artist" : media.albumArtist;
     if (media.albumArtist.empty())
         media.albumArtist = media.artist;
-    media.number = positivePrefix(tag(*file, stream, "track"));
-    media.disc = positivePrefix(tag(*file, stream, "disc"), 1);
+    const bool mp4 = isMp4(*file);
+    const auto positions = mp4 ? readMp4Positions(path, stop) : std::nullopt;
+    media.number = positions && positions->track ? positions->track->number : positionTag(tag(*file, stream, "track")).number;
+    const int disc = positions && positions->disc ? positions->disc->number : positionTag(tag(*file, stream, "disc")).number;
+    media.disc = std::max(1, disc);
+    media.positionTagsChecked = !mp4 || positions.has_value();
     media.year = positivePrefix(std::string_view(tag(*file, stream, "date")).substr(0, 4));
     media.duration = std::max(1, static_cast<int>(std::lround(duration)));
     const std::string_view codecName = avcodec_get_name(codec.codec_id);
@@ -314,6 +413,7 @@ public:
                 bytes INTEGER NOT NULL, mtime INTEGER NOT NULL, lossless INTEGER NOT NULL, missing INTEGER NOT NULL,
                 identity_artist TEXT NOT NULL DEFAULT '', identity_album TEXT NOT NULL DEFAULT '',
                 identity_album_artist TEXT NOT NULL DEFAULT '',
+                position_tags_checked INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(source, relative)
             );
             CREATE TABLE IF NOT EXISTS music_id_aliases(
@@ -327,6 +427,8 @@ public:
             exec("ALTER TABLE music_sources ADD COLUMN sync_url TEXT;");
         if (!query("SELECT 1 FROM pragma_table_info('music_sources') WHERE name='enabled';").next())
             exec("ALTER TABLE music_sources ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;");
+        if (!query("SELECT 1 FROM pragma_table_info('music_entries') WHERE name='position_tags_checked';").next())
+            exec("ALTER TABLE music_entries ADD COLUMN position_tags_checked INTEGER NOT NULL DEFAULT 0;");
     }
 
     std::vector<MusicFolder> folders()
@@ -356,7 +458,7 @@ public:
         auto files = query(R"sql(
             SELECT relative, title, artist, album, album_artist, format, rate, bitrate, modified, added,
                    disc, number, year, duration, channels, bit_depth, bytes, mtime, lossless, missing,
-                   identity_artist, identity_album, identity_album_artist
+                   identity_artist, identity_album, identity_album_artist, position_tags_checked
             FROM music_entries WHERE source = ? ORDER BY rowid;
         )sql");
         files.bind(1, folder.id);
@@ -390,6 +492,7 @@ public:
             file.identityArtist = files.text(20);
             file.identityAlbum = files.text(21);
             file.identityAlbumArtist = files.text(22);
+            file.positionTagsChecked = files.number(23) != 0;
             assignIds(file, folder, relative);
             library.missing += folder.enabled && file.missing;
         }
@@ -431,7 +534,8 @@ void saveMediaFile(Statement& write, std::string_view library, std::string_view 
     write.bind(index++, file.missing);
     write.bind(index++, file.identityArtist);
     write.bind(index++, file.identityAlbum);
-    write.bind(index, file.identityAlbumArtist);
+    write.bind(index++, file.identityAlbumArtist);
+    write.bind(index, file.positionTagsChecked);
     write.write();
 }
 }
@@ -631,12 +735,12 @@ TrackDetailTags readTrackDetailTags(std::string_view path, std::stop_token stop)
     if (index < 0)
         return {};
     const auto& stream = *file->streams[index];
-    const auto disc = tag(*file, stream, "disc");
-    const auto slash = disc.find('/');
-    int discTotal = slash == std::string::npos ? 0 : positivePrefix(std::string_view(disc).substr(slash + 1));
+    const auto positions = isMp4(*file) ? readMp4Positions(path, stop) : std::nullopt;
+    const auto disc = positions && positions->disc ? *positions->disc : positionTag(tag(*file, stream, "disc"));
+    int discTotal = disc.total;
     if (!discTotal)
         discTotal = positivePrefix(tag(*file, stream, "disctotal"), positivePrefix(tag(*file, stream, "totaldiscs")));
-    return {positivePrefix(disc), tag(*file, stream, "genre"), discTotal};
+    return {disc.number, tag(*file, stream, "genre"), discTotal};
 }
 
 bool initializeMusicIndex(const std::filesystem::path& database, const std::filesystem::path& previousRoot,
@@ -842,15 +946,19 @@ MediaLibrary scanFolder(MusicIndex& index, const MusicFolder& folder, const std:
     auto upsert = index.query(R"sql(
         INSERT INTO music_entries(source, relative, title, artist, album, album_artist, format, rate, bitrate,
                                 modified, added, disc, number, year, duration, channels, bit_depth, bytes, mtime, lossless, missing,
-                                identity_artist, identity_album, identity_album_artist)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                identity_artist, identity_album, identity_album_artist, position_tags_checked)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source, relative) DO UPDATE SET
             title=excluded.title, artist=excluded.artist, album=excluded.album, album_artist=excluded.album_artist,
             format=excluded.format, rate=excluded.rate, bitrate=excluded.bitrate, modified=excluded.modified, added=excluded.added,
             disc=excluded.disc, number=excluded.number, year=excluded.year, duration=excluded.duration,
             channels=excluded.channels, bit_depth=excluded.bit_depth, bytes=excluded.bytes, mtime=excluded.mtime,
             lossless=excluded.lossless, missing=excluded.missing, identity_artist=excluded.identity_artist,
-            identity_album=excluded.identity_album, identity_album_artist=excluded.identity_album_artist;
+            identity_album=excluded.identity_album, identity_album_artist=excluded.identity_album_artist,
+            position_tags_checked=excluded.position_tags_checked;
+    )sql");
+    auto repairPositions = index.query(R"sql(
+        UPDATE music_entries SET number=?, disc=?, position_tags_checked=1 WHERE source=? AND relative=?;
     )sql");
     auto mark = index.query("UPDATE music_entries SET missing=? WHERE source=? AND relative=?;");
     const auto markMissing = [&](MediaFile& file, bool missing) {
@@ -886,6 +994,22 @@ MediaLibrary scanFolder(MusicIndex& index, const MusicFolder& folder, const std:
         if (previous && previous->bytes == size && previous->modificationStamp == ticks &&
             (folder.idNamespace.empty() || !previous->identityArtist.empty())) {
             markMissing(*previous, false);
+            if (!previous->positionTagsChecked) {
+                const auto extension = lowercase(entry.path().extension().string());
+                const bool mp4 = extension == ".m4a" || extension == ".mp4" || extension == ".alac";
+                if (const auto positions = mp4 ? readMp4Positions(entry.path(), stop) : std::nullopt) {
+                    if (positions->track)
+                        previous->number = positions->track->number;
+                    if (positions->disc)
+                        previous->disc = std::max(1, positions->disc->number);
+                    previous->positionTagsChecked = true;
+                    repairPositions.bind(1, previous->number);
+                    repairPositions.bind(2, previous->disc);
+                    repairPositions.bind(3, folder.id);
+                    repairPositions.bind(4, entry.path().lexically_relative(root).generic_string());
+                    repairPositions.write();
+                }
+            }
             ++result.reused;
             continue;
         }

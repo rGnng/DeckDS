@@ -22,7 +22,7 @@ struct MediaFile {
     bool lossless = false, missing = false;
     std::string libraryId, albumId, artistId, albumArtistId;
     std::string identityArtist, identityAlbum, identityAlbumArtist;
-    bool disabled = false;
+    bool disabled = false, positionTagsChecked = false;
 };
 
 struct MusicFolder {
