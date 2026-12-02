@@ -841,15 +841,18 @@ void DeckUi::tabs(Draw& d)
     constexpr Rect leftZone{0, 0, tabBarFrame.x + tabBarRadius, tabBarHeight};
     constexpr Rect rightZone{right - tabBarRadius, 0, fullPanel.w - right + tabBarRadius, tabBarHeight};
     const auto interior = inset(tabBarFrame, edge);
-    const auto paintEdgeZone = [&](Rect box, int direction) {
+    const auto paintEdgeGlow = [&](Rect box, int direction) {
         const bool down = (pressed && pressed->action == Action::TabStep && pressed->data == direction) ||
                           isUiHeld(Action::TabStep, direction);
         const float amount = down ? 1.f : activePressAmount(Action::TabStep, direction, box);
-        if (amount > 0.f)
-            d.rect(box, alpha(p.accent, .7f * amount));
+        if (amount > 0.f) {
+            const float x = direction < 0 ? tabBarFrame.x : right;
+            d.glow(x, box.y, {tabBarRadius * 1.5f, box.h},
+                   alpha(p.accent, .76f * amount), alpha(p.accent, .36f * amount));
+        }
     };
-    paintEdgeZone(leftZone, -1);
-    paintEdgeZone(rightZone, 1);
+    paintEdgeGlow(leftZone, -1);
+    paintEdgeGlow(rightZone, 1);
     d.round(tabBarFrame, tabBarRadius, p.border);
     d.round(interior, tabBarRadius - edge, p.elevated);
 

@@ -61,6 +61,7 @@ public:
     void circle(float x, float y, float radius, Color c);
     void ring(float x, float y, float radius, float width, Color c);
     void glow(float x, float y, float radius, Color lit, Color outer);
+    void glow(float x, float y, SDL_FPoint radii, Color lit, Color outer);
     void gradient(Rect r, Color a, Color b, bool horizontal = false);
     void clip(Rect r);
     void unclip();

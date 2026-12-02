@@ -297,6 +297,11 @@ void Draw::ring(float x, float y, float radius, float width, Color c)
 
 void Draw::glow(float x, float y, float radius, Color lit, Color outer)
 {
+    glow(x, y, {radius, radius}, lit, outer);
+}
+
+void Draw::glow(float x, float y, SDL_FPoint radii, Color lit, Color outer)
+{
     constexpr int sides = 72;
     std::vector<SDL_Vertex> vertices;
     std::vector<int> indices;
@@ -305,8 +310,8 @@ void Draw::glow(float x, float y, float radius, Color lit, Color outer)
         const auto c = vectorColor(fraction < 1 ? outer : alpha(outer, 0));
         for (int i = 0; i < sides; ++i) {
             const float angle = i * 2 * pi / sides;
-            vertices.push_back({{x + std::cos(angle) * radius * fraction,
-                                 y + std::sin(angle) * radius * fraction}, c, {}});
+            vertices.push_back({{x + std::cos(angle) * radii.x * fraction,
+                                 y + std::sin(angle) * radii.y * fraction}, c, {}});
         }
     }
     for (int i = 0; i < sides; ++i) {
