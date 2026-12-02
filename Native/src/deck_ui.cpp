@@ -397,9 +397,10 @@ DeckUi::PlaybackScope DeckUi::catalogPlaybackScope() const
     return scope;
 }
 
-bool DeckUi::playingCatalogScope() const
+bool DeckUi::playingRootCatalogScope() const
 {
-    return (player.track() || !player.queue.empty()) && playbackScope == catalogPlaybackScope();
+    return details.empty() && (player.track() || !player.queue.empty()) &&
+           playbackScope == catalogPlaybackScope();
 }
 
 DeckUi::Action DeckUi::focusedCatalogTool() const
@@ -1518,7 +1519,6 @@ void DeckUi::catalog(Draw& d)
     constexpr float leftEdge = 16.f;
     constexpr float rightEdge = fullPanel.w - leftEdge;
     const auto focusedTool = focusedCatalogTool();
-    const bool shuffledScope = player.shuffle && playingCatalogScope();
     const float headerRadius = d.vfd() ? 2.f : 16.f;
     std::optional<std::pair<Rect, Rect>> headerFocus;
     const auto frameGroup = [&](Rect group) {
@@ -1548,7 +1548,7 @@ void DeckUi::catalog(Draw& d)
         const float labelSpace = labelWidth > 0.f ? (gap + labelWidth) * reveal : 0.f;
         const float iconX = zone.x + even((zone.w - iconSide - labelSpace) / 2);
         const float iconY = zone.y + even((zone.h - iconSide) / 2);
-        const bool accent = primary || (focused && action != Action::ListShuffle);
+        const bool accent = primary || (focused && (!root || action != Action::ListShuffle));
         const auto ink = accent ? p.accent : mix(p.text, p.accent, amount);
         d.icon(glyph, {iconX, iconY, iconSide, iconSide}, ink);
         if (labelSpace > 0.f)
@@ -1598,10 +1598,8 @@ void DeckUi::catalog(Draw& d)
         const auto actions = catalogTools();
         for (size_t i = 0; i < actions.size(); ++i) {
             const Rect zone{playback.x + i * catalogPlaybackButtonWidth, playback.y, catalogPlaybackButtonWidth, playback.h};
-            const bool active = actions[i] == Action::ListShuffle
-                ? shuffledScope : i == 0 && detail.source == Tab::Playlists;
             headerButton(playback, zone, actions[i], icons[i], labels[i], focusedTool == actions[i],
-                         detailBtnAnim[i], active);
+                         detailBtnAnim[i], i == 0 && detail.source == Tab::Playlists);
             if (i > 0)
                 divider(playback, zone.x);
         }
@@ -1706,7 +1704,7 @@ void DeckUi::catalog(Draw& d)
                 const Rect shuffle{playback.x, y, catalogPlaybackButtonWidth, controlHeight};
                 const Rect play{shuffle.x + shuffle.w, y, catalogPlaybackButtonWidth, controlHeight};
                 headerButton(playback, shuffle, Action::ListShuffle, "shuffle", "Shuffle",
-                             focusedTool == Action::ListShuffle, catBtnAnim[0], shuffledScope);
+                             focusedTool == Action::ListShuffle, catBtnAnim[0], player.shuffle && playingRootCatalogScope());
                 headerButton(playback, play, Action::ListPlay, "play", "Play", focusedTool == Action::ListPlay, catBtnAnim[1]);
                 divider(playback, play.x);
             }
@@ -3733,7 +3731,7 @@ void DeckUi::activate(Action action, int data)
     case Action::ListPlay:
     case Action::ListShuffle:
     case Action::DetailQueue: {
-        if (action == Action::ListShuffle && playingCatalogScope()) {
+        if (action == Action::ListShuffle && playingRootCatalogScope()) {
             player.toggleShuffle();
             break;
         }

@@ -44,7 +44,8 @@ bool DeckUi::loadSettings(std::istream& settings, const MusicIdAliases& aliases)
     };
 
     Tab savedTab = tab;
-    std::optional<std::vector<int>> unshuffledOrder;
+    Player::ShuffleOrder unshuffledOrder;
+    bool hasUnshuffledOrder = false;
     playbackScope = {};
     while (settings >> key) {
         std::string name, line;
@@ -112,7 +113,12 @@ bool DeckUi::loadSettings(std::istream& settings, const MusicIdAliases& aliases)
         } else if (key == "queue") {
             player.queue = readTrackList(input, true);
         } else if (key == "unshuffledOrder") {
-            unshuffledOrder = readTrackList(input, true);
+            unshuffledOrder.scope = readTrackList(input, true);
+            hasUnshuffledOrder = true;
+        } else if (key == "unshuffledPriority") {
+            unshuffledOrder.priority = readTrackList(input, true);
+        } else if (key == "unshuffledAdded") {
+            unshuffledOrder.appended = readTrackList(input, true);
         } else if (key == "playbackScope") {
             PlaybackScope scope;
             readRange(input, scope.source, static_cast<int>(Tab::Albums), static_cast<int>(Tab::Songs));
@@ -134,8 +140,9 @@ bool DeckUi::loadSettings(std::istream& settings, const MusicIdAliases& aliases)
         }
     }
 
-    player.restoreShuffleOrder(unshuffledOrder ? std::move(*unshuffledOrder) :
-                               player.shuffle ? player.queue : std::vector<int>{});
+    if (player.shuffle && !hasUnshuffledOrder)
+        unshuffledOrder.scope = player.queue;
+    player.restoreShuffleOrder(std::move(unshuffledOrder));
     setTab(static_cast<int>(savedTab));
     settleTab();
     return true;
@@ -177,9 +184,18 @@ void DeckUi::saveSettings(std::ostream& settings) const
     };
     settings << "queue";
     writeTrackList(player.queue);
-    if (player.shuffle && !player.orderBeforeShuffle().empty()) {
+    if (player.shuffle) {
+        const auto& order = player.orderBeforeShuffle();
         settings << "unshuffledOrder";
-        writeTrackList(player.orderBeforeShuffle());
+        writeTrackList(order.scope);
+        if (!order.priority.empty()) {
+            settings << "unshuffledPriority";
+            writeTrackList(order.priority);
+        }
+        if (!order.appended.empty()) {
+            settings << "unshuffledAdded";
+            writeTrackList(order.appended);
+        }
     }
     if (playbackScope.source != Tab::Deck) {
         settings << "playbackScope " << static_cast<int>(playbackScope.source) << ' ' << playbackScope.detail

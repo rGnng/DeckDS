@@ -311,7 +311,7 @@ private:
     SortSpec activeSortSpec() const;
     std::span<const Action> catalogTools() const;
     PlaybackScope catalogPlaybackScope() const;
-    bool playingCatalogScope() const;
+    bool playingRootCatalogScope() const;
     Action focusedCatalogTool() const;
     RootCatalog* rootCatalog() const;
     bool rootCatalogCurrent(const RootCatalog& root) const;

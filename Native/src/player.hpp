@@ -40,6 +40,9 @@ struct Playlist {
 class Player {
 public:
     enum class PlayOrder { Current, InOrder, Shuffled };
+    struct ShuffleOrder {
+        std::vector<int> scope, priority, appended;
+    };
 
     Player();
     ~Player();
@@ -91,8 +94,8 @@ public:
     bool outputReady() const;
     void toggleStar(int index);
     void toggleShuffle();
-    const std::vector<int>& orderBeforeShuffle() const { return originalOrder; }
-    void restoreShuffleOrder(std::vector<int> order);
+    const ShuffleOrder& orderBeforeShuffle() const { return originalOrder; }
+    void restoreShuffleOrder(ShuffleOrder order);
     void chime(std::string_view cue);
     void chime(std::string_view cue, bool release);
     int librarySize() const;
@@ -109,7 +112,7 @@ private:
     unsigned mediaLibraryRevision = 0;
     int disabledTrackCount = 0;
     std::vector<MediaFile> mediaFiles;
-    std::vector<int> originalOrder;
+    ShuffleOrder originalOrder;
     std::unique_ptr<MediaPlayback> mediaPlayback;
     MediaPlayback::Snapshot currentMedia;
     struct Tone { std::span<const float> samples; int age; };
