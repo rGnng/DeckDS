@@ -711,8 +711,13 @@ void DeckUi::upper(Draw& d, SDL_Texture* fadeLayer)
     }
     const auto connection = carPlayConnected ? TopConnection::CarPlay :
                             wifiConnected ? TopConnection::WiFi : TopConnection::Offline;
+    const auto& devices = bluetooth.devices();
+    const auto activeDevice = std::ranges::find_if(devices, [&](const auto& device) {
+        return usesBluetoothOutput(device);
+    });
+    const auto bluetoothBattery = activeDevice != devices.end() ? activeDevice->batteryPercent : std::nullopt;
     drawTopChrome(d, player, titleOpacity, clockString(), batteryPercent, batteryCharging, connection, bluetoothConnected(),
-                  syncPhase, progressSlide, titleMarqueeTime);
+                  bluetoothBattery, syncPhase, progressSlide, titleMarqueeTime);
     if (!screenBacklight.available())
         d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
 }
@@ -2271,11 +2276,14 @@ void DeckUi::audioOutputUi(Draw& d)
         };
         const float cy = y + box.h / 2;
         const auto label = device ? std::string_view(device->name) : "Built-in";
-        const auto icon = device ? "bluetooth" : route == Route::Headphone ? "headphones" : "speaker";
         const float leadingRight = box.x + box.h;
         divider(leadingRight);
-        d.icon(icon, {box.x + (box.h - iconSize) / 2, cy - iconSize / 2, iconSize, iconSize},
-               active ? p.accent : p.dim);
+        const Rect icon{box.x + (box.h - iconSize) / 2, cy - iconSize / 2, iconSize, iconSize};
+        const auto iconInk = active ? p.accent : p.dim;
+        if (device)
+            d.bluetoothIcon(icon, iconInk, device->batteryPercent);
+        else
+            d.icon(route == Route::Headphone ? "headphones" : "speaker", icon, iconInk);
         if (active || !device || paired) {
             const float markerX = leadingRight - 14;
             const float markerY = y + box.h - 16;

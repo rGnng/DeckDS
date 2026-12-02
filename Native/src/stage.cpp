@@ -452,7 +452,8 @@ void drawStage(Draw& d, const Player& player, const Meter& meter, TopView view,
 
 void drawTopChrome(Draw& d, const Player& player, float titleOpacity, std::string_view clockText,
                    int batteryPercent, bool batteryCharging, TopConnection connection, bool bluetoothConnected,
-                   std::optional<float> syncPhase, float progressSlide, float titleMarqueeTime)
+                   std::optional<int> bluetoothBattery, std::optional<float> syncPhase,
+                   float progressSlide, float titleMarqueeTime)
 {
     const auto& p = d.p();
     const auto* track = player.track();
@@ -488,7 +489,8 @@ void drawTopChrome(Draw& d, const Player& player, float titleOpacity, std::strin
     }
     if (syncPhase)
         d.icon("arrow-repeat", {syncX, iconY, iconDim, iconDim}, p.dim, 0, *syncPhase * 360.f);
-    d.icon("bluetooth", {bluetoothX, iconY, iconDim, iconDim}, bluetoothConnected ? p.dim : alpha(p.dim, .32f), 0);
+    d.bluetoothIcon({bluetoothX, iconY, iconDim, iconDim},
+                    bluetoothConnected ? p.dim : alpha(p.dim, .32f), bluetoothBattery, 0);
     const char* connectionIcon = connection == TopConnection::CarPlay ? "carplay-fill" :
                                  connection == TopConnection::WiFi ? "wifi" : "wifi-off";
     d.icon(connectionIcon, {connectionX, iconY, iconDim, iconDim},

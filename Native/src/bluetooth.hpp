@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -14,6 +15,7 @@ public:
     struct Device {
         std::string id, name;
         bool paired = false, connected = false;
+        std::optional<int> batteryPercent{};
     };
 
     BluetoothPairing();
@@ -33,7 +35,7 @@ public:
     State state() const { return status; }
     bool simulated() const { return demo; }
     bool supported() const;
-    bool refreshingPaired() const { return status == State::Idle && operation; }
+    bool refreshingPaired() const { return status == State::Idle && operation && !readingBatteries; }
     bool busy() const { return status == State::Pairing || status == State::Disconnecting || status == State::Unpairing; }
     const std::vector<Device>& devices() const { return found; }
     State stateFor(const Device& device) const { return device.id == pending.id ? status : State::Idle; }
@@ -47,5 +49,7 @@ private:
     std::vector<Device> found;
     Device pending, connected;
     bool demo = false;
+    bool readingBatteries = false;
     double demoTime = 0;
+    double batteryRefreshTime = 0;
 };

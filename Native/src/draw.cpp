@@ -339,6 +339,22 @@ void Draw::clip(Rect r)
 }
 void Draw::unclip() { SDL_SetRenderClipRect(renderer, nullptr); }
 
+void Draw::bluetoothIcon(Rect r, Color tint, std::optional<int> batteryPercent, int pixelSize)
+{
+    icon("bluetooth", r, tint, pixelSize);
+    if (!batteryPercent)
+        return;
+
+    const float scale = r.w / 32.f;
+    const float x = r.x + 27 * scale;
+    const float y = r.y + (r.h - 20 * scale) / 2;
+    rect({x + 2 * scale, y, 4 * scale, 2 * scale}, tint);
+    strokeRound({x, y + 2 * scale, 8 * scale, 18 * scale}, 2 * scale, tint, scale);
+    const float fill = std::round(14 * std::clamp(*batteryPercent, 0, 100) / 100.f) * scale;
+    if (fill > 0)
+        rect({x + 2 * scale, y + 18 * scale - fill, 4 * scale, fill}, tint);
+}
+
 TTF_Font* Draw::font(Face type, Size size, int weight)
 {
     const auto key = std::tuple(theme, type, size, vfd() ? 400 : weight);

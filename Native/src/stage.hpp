@@ -16,7 +16,8 @@ void drawStage(Draw& draw, const Player& player, const Meter& meter, TopView vie
 enum class TopConnection { Offline, WiFi, CarPlay };
 void drawTopChrome(Draw& draw, const Player& player, float titleOpacity, std::string_view clockText,
                    int batteryPercent, bool batteryCharging, TopConnection connection, bool bluetoothConnected,
-                   std::optional<float> syncPhase, float progressSlide, float titleMarqueeTime);
+                   std::optional<int> bluetoothBattery, std::optional<float> syncPhase,
+                   float progressSlide, float titleMarqueeTime);
 void drawWaveform(Draw& draw, const Player& player, const std::optional<MediaWaveform>& decoded,
                   Rect area, float reveal, float loadReveal, float playheadOpacity,
                   float lastPlayheadProgress);

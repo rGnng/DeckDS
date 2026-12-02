@@ -216,8 +216,16 @@ std::vector<BluetoothPairing::Device> audioDevices(GVariant* objects, const std:
         g_variant_lookup(device.get(), "Icon", "&s", &icon);
         g_variant_lookup(device.get(), "Class", "u", &deviceClass);
         g_variant_lookup(device.get(), "Alias", "&s", &name);
-        if (*name && (std::string_view(icon).starts_with("audio-") || (deviceClass & 0x1f00) == 0x0400))
-            devices.push_back({path, name, static_cast<bool>(paired), static_cast<bool>(connected)});
+        if (*name && (std::string_view(icon).starts_with("audio-") || (deviceClass & 0x1f00) == 0x0400)) {
+            auto& audio = devices.emplace_back(path, name, paired != FALSE, connected != FALSE);
+            if (connected) {
+                const Variant battery(g_variant_lookup_value(values.get(), "org.bluez.Battery1", G_VARIANT_TYPE_VARDICT),
+                                      g_variant_unref);
+                guchar percent = 0;
+                if (battery && g_variant_lookup(battery.get(), "Percentage", "y", &percent) && percent <= 100)
+                    audio.batteryPercent = percent;
+            }
+        }
     }
     std::ranges::sort(devices, {}, &BluetoothPairing::Device::name);
     return devices;
@@ -462,6 +470,7 @@ void BluetoothPairing::cancel()
     if (status == State::Unpairing || status == State::Disconnecting)
         return;
     operation.reset();
+    readingBatteries = false;
     status = State::Idle;
     demoTime = 0;
 }
@@ -488,6 +497,15 @@ void BluetoothPairing::update(double dt)
         }
     } else {
 #if defined(DECKDS_BLUEZ)
+        if (!connected.id.empty() && !busy()) {
+            batteryRefreshTime = std::max(0.0, batteryRefreshTime - dt);
+            if (!operation && batteryRefreshTime == 0) {
+                // ListPaired reads the D-Bus snapshot without starting radio discovery.
+                operation = std::make_unique<Operation>(Operation::Kind::ListPaired);
+                readingBatteries = true;
+                batteryRefreshTime = 15;
+            }
+        }
         if (!operation)
             return;
         const bool ready = operation->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
@@ -502,6 +520,16 @@ void BluetoothPairing::update(double dt)
             return;
         auto result = operation->result.get();
         operation.reset();
+        if (std::exchange(readingBatteries, false)) {
+            if (result.pairedDevices) {
+                for (auto& device : found) {
+                    const auto snapshot = std::ranges::find(*result.pairedDevices, device.id, &Device::id);
+                    device.batteryPercent = snapshot != result.pairedDevices->end()
+                        ? snapshot->batteryPercent : std::nullopt;
+                }
+            }
+            return;
+        }
         status = result.state;
         if (result.pairedDevices) {
             found = std::move(*result.pairedDevices);
@@ -510,6 +538,7 @@ void BluetoothPairing::update(double dt)
             });
             const auto selected = active != found.end() ? active : std::ranges::find(found, true, &Device::connected);
             connected = selected != found.end() ? *selected : Device{};
+            batteryRefreshTime = 15;
         }
         if (result.paired) {
             pending.paired = true;
@@ -518,15 +547,21 @@ void BluetoothPairing::update(double dt)
 #endif
     }
     if (status == State::Connected) {
-        for (auto& device : found)
+        for (auto& device : found) {
             device.connected = device.id == pending.id;
+            if (!device.connected)
+                device.batteryPercent.reset();
+        }
         pending.paired = true;
         pending.connected = true;
         mergeDevice(found, pending);
         connected = pending;
+        batteryRefreshTime = 0;
     } else if (status == State::Disconnected) {
-        for (auto& device : found)
+        for (auto& device : found) {
             device.connected = false;
+            device.batteryPercent.reset();
+        }
         connected = {};
         status = State::Idle;
     } else if (status == State::Removed) {
