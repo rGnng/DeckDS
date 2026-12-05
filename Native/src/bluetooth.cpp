@@ -471,8 +471,10 @@ struct BluetoothPairing::Operation {
                 return;
             }
             using namespace std::chrono_literals;
+            // Mixed discovery may spend about five seconds on LE before a Classic inquiry.
+            const auto deadline = std::chrono::steady_clock::now() + 15s;
             bool refreshed = false;
-            for (int i = 0; i < 60 && !stop.stop_requested(); ++i) {
+            for (int i = 0; !stop.stop_requested() && std::chrono::steady_clock::now() < deadline; ++i) {
                 if (i % 3 == 0) {
                     const auto objects = managedObjects(bus.get(), cancel.get());
                     if (objects) {
