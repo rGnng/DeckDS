@@ -14,8 +14,6 @@ set(NATIVE_SVGS
     "${NATIVE_ASSETS}/dials/vu-obsidian.svg"
     "${NATIVE_ASSETS}/icons/arrow-repeat.svg"
     "${NATIVE_ASSETS}/icons/battery.svg"
-    "${NATIVE_ASSETS}/icons/carplay.svg"
-    "${NATIVE_ASSETS}/icons/carplay-fill.svg"
     "${NATIVE_ASSETS}/icons/battery-charging.svg"
     "${NATIVE_ASSETS}/icons/close.svg"
     "${NATIVE_ASSETS}/icons/wifi.svg"
@@ -42,16 +40,6 @@ target_compile_options(DeckDS PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(DeckDS PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(DeckDS PRIVATE SDL3::SDL3 SDL3_ttf::SDL3_ttf SDL3_image::SDL3_image)
 
-option(DECKDS_CARPLAY "Enable CarPlayDS on the lower panel" OFF)
-if(DECKDS_CARPLAY)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        message(FATAL_ERROR "CarPlayDS currently requires Linux")
-    endif()
-    set(DECKDS_CARPLAY_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../CarPlayDS" CACHE PATH "Path to CarPlayDS")
-    add_subdirectory("${DECKDS_CARPLAY_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/carplayds")
-    target_link_libraries(DeckDS PRIVATE CarPlayDS)
-    target_compile_definitions(DeckDS PRIVATE DECKDS_CARPLAY)
-endif()
 set(STARTUP_BUILD_HEADER "${CMAKE_CURRENT_BINARY_DIR}/startup_build.inc")
 add_custom_target(DeckDSStartupBuild
     COMMAND "${CMAKE_COMMAND}" "-DOUTPUT_FILE=${STARTUP_BUILD_HEADER}"

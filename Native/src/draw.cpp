@@ -586,6 +586,7 @@ void Draw::label(std::string_view text, Rect r, Size size, Color ink, Face type,
     if (marqueeTime >= startPause && overflow > 0.f) {
         const float phase = std::fmod(marqueeTime, startPause + overflow / speed + endPause);
         offset = std::clamp((phase - startPause) * speed, 0.f, overflow);
+        scrollingText |= offset > 0.f && offset < overflow;
         if (vfd())
             offset = std::min(even(offset), overflow);
     }

@@ -19,13 +19,11 @@ Build with `libpulse` to sync the DeckDS and Web Config volume controls with the
 
 On Linux, DeckDS exposes playback controls and track metadata over MPRIS. The nibOS [launcher](Native/tools/nibos/launch.sh) starts the OS's `mpris-proxy` service so Bluetooth receivers can control playback and read title, artist, and album. The [cover art test launcher](Native/tools/nibos/cover-art-test.sh) accepts a bundle with patched BlueZ and OBEX binaries for AVRCP Cover Art. Its override lasts until reboot and can be removed sooner with `cover-art-test.sh stop`.
 
-CarPlay is currently broken. DeckDS builds with it disabled by default.
-
 ## Playback and settings
 
 The library starts empty. Add a music folder through **Web Config → Library → Add**.
 
-On the handheld, press **Start** for play or pause, **X** to cycle Cover, VU, Spectrum, and Track Details, and **L1/R1** to change tabs. Press **Up** at the top of a library view to reveal its toolbar. On the Deck tab, hold the D-pad **Up** or **Down** to adjust volume repeatedly.
+On the handheld, press **Start** for play or pause, **X** to cycle Cover, VU, Spectrum, and Track Details, and **L1/R1** to change tabs. The second bottom-left button opens **Audio Output**. Press **Up** at the top of a library view to reveal its toolbar. On the Deck tab, hold the D-pad **Up** or **Down** to adjust volume repeatedly.
 
 In a top-level list or grid, tap **B** to reset the viewport and cursor to the start. In Queue, it resets to the first Up Next song. Hold **B** for half a second and release to return to Deck.
 
@@ -161,7 +159,7 @@ On macOS, install the build dependencies and run these commands from the reposit
 
 ```sh
 brew install cmake sdl3 sdl3_ttf sdl3_image
-cmake -S Native -B Native/build -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DCMAKE_BUILD_TYPE=Release -DDECKDS_CARPLAY=OFF
+cmake -S Native -B Native/build -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DCMAKE_BUILD_TYPE=Release
 cmake --build Native/build --parallel
 open Native/build/DeckDS.app
 ```

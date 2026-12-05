@@ -32,16 +32,6 @@ public:
     bool batteryCharging = false;
     bool wifiConnected = false;
     WifiRadioState wifiRadio = WifiRadioState::Unavailable;
-    bool carPlayConnected = false;
-    bool carPlayAvailable = false;
-    bool carPlayEnabled = false;
-    enum class CarPlaySwitch { Unmanaged, Ready, Busy, Failed };
-    CarPlaySwitch carPlaySwitch = CarPlaySwitch::Unmanaged;
-    bool carPlayToggleRequested = false;
-    bool carPlaySpeaker = true;
-    bool carPlayAudioEnabled = true;
-    std::array<int, 4> carPlayVolume{95, 95, 95, 95};
-    bool carPlayResumeRequested = false;
     static constexpr char noMediaFile[] = "No media file";
     std::string mediaStatus;
     std::optional<MusicScan> musicScan;
@@ -58,6 +48,7 @@ public:
     std::string clockString() const;
     bool textInput() const;
     bool displaysOff() const;
+    bool needsAnimationFrame() const;
     bool bluetoothConnected() const { return !bluetooth.connectedDevice().empty(); }
     std::optional<bool> desiredWifiEnabled() const;
     std::string_view sleepMessage() const;
@@ -75,11 +66,7 @@ public:
     void pointer(float x, float y, int phase);
     void wheel(float y);
     void cancelInput();
-    void showCarSettings(bool fromCarPlay);
-    void closeCarSettings();
     bool takeSettingsSyncRequest();
-    bool canOpenCarPlay() const { return carPlayEnabled && carPlaySwitch != CarPlaySwitch::Busy; }
-    bool carSettingsOpenedFromCarPlay() const { return sheet == Sheet::Car && carSettingsFromCarPlay; }
     bool loadSettings(std::istream& settings, const MusicIdAliases& aliases = {});
     void saveSettings(std::ostream& settings) const;
     void useMediaLibrary(MediaLibrary library);
@@ -109,10 +96,9 @@ private:
         None, Tab, TabStep, Settings, Context, Scrub, Previous, Play, Next, Star, Volume, Mute, Output,
         Stage, Shuffle, Repeat, Album, ClearSearch, Search, Grid, Order, NewPlaylist, CreatePlaylist,
         ListPlay, ListShuffle, Row, RowMenu, Back, Rail, SettingsRail, OutputRail, Option, Key,
-        DetailQueue, Brightness, BluetoothUnpair, CarSettings, CarAudio, CarAudioToggle, CarAudioVolume, CarPlay,
-        CarPlayToggle
+        DetailQueue, Brightness, BluetoothUnpair
     };
-    enum class Sheet { None, Settings, Track, Info, Order, Output, Playlist, MissingFiles, Car };
+    enum class Sheet { None, Settings, Track, Info, Order, Output, Playlist, MissingFiles };
     enum class TabContent { Ready, ShowTabs, PrepareList };
     enum class Input { None, Search, Playlist };
     enum class QueuePart { None, Played, Current, UpNext, EmptyUpNext };
@@ -253,7 +239,6 @@ private:
     Sheet sheet = Sheet::None;
     bool settingsSyncRequested = false;
     std::optional<bool> settingsReturnKeypad;
-    bool carSettingsFromCarPlay = false;
     Sheet sheetBeforeMissingFiles = Sheet::None;
     size_t missingFileCount = 0;
     uint64_t missingReview = 0;
@@ -365,7 +350,6 @@ private:
     void scrubSettingsRail(float y);
     void scrubOutputRail(float y);
     void scrubPosition(Action action, float x);
-    void scrubCarVolume(int channel, float x);
     OutputVolume::Level volumeState() const;
     void setVolume(int value);
     void adjustVolume(int delta);

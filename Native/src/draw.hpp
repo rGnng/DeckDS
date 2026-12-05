@@ -51,7 +51,8 @@ public:
     const Palette& p() const { return colors(theme, accentIndex); }
     bool vfd() const { return theme == Theme::Vfd; }
 
-    void beginFrame() { coverUploaded = false; }
+    void beginFrame() { coverUploaded = scrollingText = false; }
+    bool needsAnimationFrame() const { return scrollingText || coverUploaded; }
     void clear(Color c);
     void rect(Rect r, Color c);
     void round(Rect r, float radius, Color c);
@@ -110,7 +111,7 @@ private:
     };
     std::map<CoverLoader::Key, CoverTexture> localCovers;
     Uint64 coverTick = 0;
-    bool coverUploaded = false;
+    bool coverUploaded = false, scrollingText = false;
     std::array<SDL_Texture*, 2> vuDials{};
     SDL_Texture* iconTexture(std::string_view name, int pixels);
 };

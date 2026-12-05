@@ -75,8 +75,6 @@ public:
     std::optional<int> update();
     std::optional<int> playToggle();
     void pause();
-    void setPhoneCallActive(bool active);
-    bool callInProgress() const { return phoneCallActive; }
     bool playFrom(std::vector<int> order, int index = 0, PlayOrder mode = PlayOrder::Current);
     void playNow(int trackIndex);
     void playQueued(int index);
@@ -121,8 +119,6 @@ private:
     int lastDownQueuedFrames = 0;
     bool audioUnavailable = false, speakerUnavailable = false, systemVolume = false;
     bool bluetoothAudio = false;
-    bool phoneCallActive = false;
-    bool resumeAfterPhoneCall = false;
     bool useSystemRoute = false;
     std::optional<OutputVolume::Sink> systemOutput;
     float musicGain() const;
