@@ -1061,19 +1061,14 @@ void DeckUi::transport(Draw& d)
         const float x = r.x + (r.w - contentWidth) / 2;
         d.icon(glyph, {x, r.y + (r.h - size) / 2, size, size}, mix(p.text, p.accent, amount), 32);
         const Rect keycapBox{x + size + gap, r.y + (r.h - keycapHeight) / 2, keycapWidth, keycapHeight};
-        if (keycap == "LB1") {
-            d.strokeRound(inset(keycapBox, 1), 6, p.dim, 2);
-            d.label(keycap, keycapBox, Size::Caption, p.dim, Face::Mono, Align::Center, true);
-        } else {
-            d.icon(keycap, keycapBox, p.dim, 0);
-        }
+        d.icon(keycap, keycapBox, p.dim, 0);
     };
     const float headerHeight = deckWave.y - cardInterior.y;
     const float shortcutWidth = (cardInterior.x + cardInterior.w - shortcutStart) / 2;
     const Rect contextZone{shortcutStart, cardInterior.y, shortcutWidth, headerHeight};
     const Rect settingsZone{shortcutStart + shortcutWidth, cardInterior.y, shortcutWidth, headerHeight};
     shortcutButton(contextZone, Action::Context, player.current, "more", "keycap-y", 26);
-    shortcutButton(settingsZone, Action::Settings, 0, "settings", "LB1", 46);
+    shortcutButton(settingsZone, Action::Settings, 0, "settings", "keycap-lb1", 46);
     d.rect({contextZone.x - 1, contextZone.y, 2, contextZone.h}, p.border);
     d.rect({settingsZone.x - 1, settingsZone.y, 2, settingsZone.h}, p.border);
 

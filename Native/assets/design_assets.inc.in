@@ -166,6 +166,11 @@ inline constexpr IconAsset svgAssets[] = {
       <circle cx="13" cy="13" r="12" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".42" stroke-width="2"/>
       <path d="M8.5 8l4.5 5.5L17.5 8M13 13.5V18" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>)decksvg"},
+    {"keycap-lb1", R"decksvg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 26" fill="none">
+      <rect x="1" y="1" width="44" height="24" rx="12" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".42" stroke-width="2"/>
+      <path d="M11 8.5v9h5.5M20.5 17.5v-9h3.6a2.25 2.25 0 0 1 0 4.5h-3.6m3.6 0a2.25 2.25 0 0 1 0 4.5h-3.6M30.5 10.5l3-2v9m-2.5 0h5"
+            stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>)decksvg"},
     {"keycap-sel", R"decksvg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 26" fill="none">
       <rect x="1" y="1" width="44" height="24" rx="12" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".42" stroke-width="2"/>
       <path d="M16.5 8.5h-3.2C11.9 8.5 11 9.35 11 10.65s1 2 2.8 2.35 2.7 1.05 2.7 2.35-.95 2.15-2.3 2.15H11M25 8.5h-5v9h5M20 13h4.4M29 8.5v9h6"
