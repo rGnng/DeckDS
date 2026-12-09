@@ -562,37 +562,44 @@ void syncConfigFile(const std::filesystem::path& path)
 #endif
 }
 
-std::string playlistExportEntries(const Player& player, std::string_view libraryId)
+struct ExportPlaylist {
+    struct Entry {
+        std::string songId;
+        size_t position;
+    };
+    std::string id, name;
+    std::vector<Entry> tracks;
+    bool starred = false;
+};
+
+std::vector<ExportPlaylist> playlistExportEntries(const Player& player, std::string_view libraryId)
 {
-    std::ostringstream json;
-    json << '[';
-    bool firstPlaylist = true;
+    ExportPlaylist starred{{}, "Star", {}, true};
+    size_t starredPosition = 0;
+    for (size_t i = 0; i < player.stars.size(); ++i) {
+        if (!player.stars[i])
+            continue;
+        const auto& track = player.tracks[i];
+        if (track.libraryId == libraryId)
+            starred.tracks.push_back({std::string(track.id), starredPosition});
+        ++starredPosition;
+    }
+    std::vector<ExportPlaylist> result;
+    result.push_back(std::move(starred));
     for (const auto& playlist : player.playlists) {
-        bool firstTrack = true;
+        ExportPlaylist exported{playlist.id, playlist.name, {}};
         for (size_t position = 0; position < playlist.tracks.size(); ++position) {
             const auto index = playlist.tracks[position];
             if (index < 0 || static_cast<size_t>(index) >= player.tracks.size())
                 continue;
             const auto& track = player.tracks[index];
-            if (track.libraryId != libraryId)
-                continue;
-            if (std::exchange(firstTrack, false)) {
-                if (!std::exchange(firstPlaylist, false))
-                    json << ',';
-                json << "\n    {\"id\":" << jsonString(playlist.id) << ",\"name\":" << jsonString(playlist.name)
-                     << ",\"tracks\":[";
-            } else {
-                json << ',';
-            }
-            json << "{\"songId\":" << jsonString(track.id) << ",\"position\":" << position << '}';
+            if (track.libraryId == libraryId)
+                exported.tracks.push_back({std::string(track.id), position});
         }
-        if (!firstTrack)
-            json << "]}";
+        if (!exported.tracks.empty())
+            result.push_back(std::move(exported));
     }
-    if (!firstPlaylist)
-        json << "\n  ";
-    json << ']';
-    return std::move(json).str();
+    return result;
 }
 
 std::string playlistPublisher(const std::filesystem::path& path)
@@ -611,13 +618,31 @@ std::string playlistPublisher(const std::filesystem::path& path)
     return id;
 }
 
-std::string playlistExportJson(std::string_view libraryId, std::string_view publisher, std::string_view playlists)
+std::string playlistExportJson(std::string_view libraryId, std::string_view publisher,
+                               const std::vector<ExportPlaylist>& playlists)
 {
-    std::string json = "{\n  \"version\":1,\n  \"libraryId\":" + jsonString(libraryId) +
-        ",\n  \"publisherId\":" + jsonString(publisher) + ",\n  \"playlists\":";
-    json += playlists;
-    json += "\n}\n";
-    return json;
+    std::ostringstream json;
+    json << "{\n  \"version\":1,\n  \"libraryId\":" << jsonString(libraryId)
+         << ",\n  \"publisherId\":" << jsonString(publisher) << ",\n  \"playlists\":[";
+    for (size_t i = 0; i < playlists.size(); ++i) {
+        const auto& playlist = playlists[i];
+        if (i != 0)
+            json << ',';
+        json << "\n    {\"id\":" << jsonString(playlist.starred ? musicStarPlaylistId(publisher) : playlist.id)
+             << ",\"name\":" << jsonString(playlist.name);
+        if (playlist.starred)
+            json << ",\"kind\":\"starred\"";
+        json << ",\"tracks\":[";
+        for (size_t j = 0; j < playlist.tracks.size(); ++j) {
+            const auto& track = playlist.tracks[j];
+            if (j != 0)
+                json << ',';
+            json << "{\"songId\":" << jsonString(track.songId) << ",\"position\":" << track.position << '}';
+        }
+        json << "]}";
+    }
+    json << "\n  ]\n}\n";
+    return std::move(json).str();
 }
 
 WebConfigState::UrlSetting loadWebUrl(const std::filesystem::path& path, bool (*valid)(std::string_view))

@@ -142,6 +142,7 @@ std::string musicIdentifier(std::string_view value) { return normalized(value, t
 std::string musicNamespace(std::string_view value) { return normalized(value, true, true); }
 std::string musicPathComparisonKey(std::string_view relative) { return normalized(relative, false, true); }
 std::string musicLibraryId(std::string_view root) { return stableUuid("library|" + std::string(root)); }
+std::string musicStarPlaylistId(std::string_view publisherId) { return stableUuid("playlist|starred|" + std::string(publisherId)); }
 
 std::string musicRandomUuid()
 {

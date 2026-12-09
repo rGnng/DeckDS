@@ -6,6 +6,7 @@
 std::string musicIdentifier(std::string_view value);
 std::string musicNamespace(std::string_view value);
 std::string musicLibraryId(std::string_view canonicalRoot);
+std::string musicStarPlaylistId(std::string_view publisherId);
 std::string musicRandomUuid();
 bool musicIsUuid(std::string_view value);
 std::string musicPathComparisonKey(std::string_view relativePath);
