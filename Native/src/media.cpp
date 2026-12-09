@@ -26,6 +26,11 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#if defined(__linux__)
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#endif
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -1359,6 +1364,37 @@ void relocateMusicLibrary(const std::filesystem::path& database, const MusicRelo
 }
 
 namespace {
+bool usesExfatNames(const std::filesystem::path& root)
+{
+#if defined(__linux__)
+    struct statfs volume{};
+    return statfs(root.c_str(), &volume) == 0 && volume.f_type == EXFAT_SUPER_MAGIC;
+#else
+    return false;
+#endif
+}
+
+std::string syncLocalPath(std::string_view original, bool exfat)
+{
+    // Match the SFM characters used by macOS copies on exFAT.
+    // The manifest already rejects colons and backslashes.
+    constexpr std::string_view reserved = "\"*<>?|";
+    constexpr std::array<std::string_view, reserved.size()> escaped{
+        "\uF020", "\uF021", "\uF023", "\uF024", "\uF025", "\uF027"
+    };
+    if (!exfat || original.find_first_of(reserved) == std::string_view::npos)
+        return std::string(original);
+    std::string relative;
+    relative.reserve(original.size());
+    for (const char ch : original) {
+        if (const auto pos = reserved.find(ch); pos != std::string_view::npos)
+            relative += escaped[pos];
+        else
+            relative += ch;
+    }
+    return relative;
+}
+
 std::filesystem::path syncDestination(const std::filesystem::path& root, const std::string& relative)
 {
     const auto target = root / relative;
@@ -1470,12 +1506,39 @@ std::string syncAudioStem(std::filesystem::path path)
     return musicPathComparisonKey(path.replace_extension().generic_string());
 }
 
+std::string syncDestinationKey(std::string_view relative, std::string_view stem)
+{
+    return stem.empty() ? musicPathComparisonKey(relative) : "/" + std::string(stem);
+}
+
+std::unordered_set<std::string> exfatSyncCollisions(const std::vector<SyncSourceFile>& files, std::stop_token stop)
+{
+    std::unordered_map<std::string, std::string> originals;
+    std::unordered_set<std::string> collisions;
+    for (const auto& file : files) {
+        verifyRunning(stop);
+        try {
+            const auto relative = syncLocalPath(file.relative, true);
+            const auto key = syncDestinationKey(relative, syncAudioStem(relative));
+            const auto originalKey = relative == file.relative ? key
+                : syncDestinationKey(file.relative, syncAudioStem(file.relative));
+            const auto [previous, inserted] = originals.try_emplace(key, originalKey);
+            if (!inserted && previous->second != originalKey)
+                collisions.insert(key);
+        } catch (const std::runtime_error&) {
+            // The sync loop reports invalid paths individually.
+        }
+    }
+    return collisions;
+}
+
 using LocalSyncAudio = std::unordered_map<std::string, std::unordered_set<std::string>>;
 
 enum class SyncFileOutcome { Updated, Unchanged, Kept };
 
 SyncFileOutcome syncLibraryFile(MusicIndex& index, const MusicFolder& folder, const std::filesystem::path& root,
-                                const SyncSourceFile& file, const std::filesystem::path& scratch,
+                                const SyncSourceFile& file, std::filesystem::path relativePath,
+                                const std::filesystem::path& scratch,
                                 LocalSyncAudio& localAudio, const std::string& stem, std::stop_token stop)
 {
     const auto previous = previousSyncFile(index, folder.id, file.relative);
@@ -1497,7 +1560,6 @@ SyncFileOutcome syncLibraryFile(MusicIndex& index, const MusicFolder& folder, co
     }
 
     const auto download = fetchSyncFile(folder, file, scratch, stop);
-    auto relativePath = std::filesystem::path(file.relative);
     if (download.format == "m4a" && lowercase(relativePath.extension().string()) != ".m4a")
         relativePath.replace_extension(".m4a");
     const auto relative = relativePath.generic_string();
@@ -1534,14 +1596,14 @@ struct SyncRemoval {
 };
 
 std::vector<SyncRemoval> missingFromServer(MusicIndex& index, const MusicFolder& folder,
-                                          const std::vector<SyncSourceFile>& files)
+                                          const std::vector<SyncSourceFile>& files, bool exfat)
 {
     std::unordered_set<std::string_view> originals;
     std::unordered_set<std::string> audioStems;
     originals.reserve(files.size());
     for (const auto& file : files) {
         originals.insert(file.relative);
-        if (auto stem = syncAudioStem(file.relative); !stem.empty())
+        if (auto stem = syncAudioStem(syncLocalPath(file.relative, exfat)); !stem.empty())
             audioStems.insert(std::move(stem));
     }
     auto rows = index.query("SELECT original,relative,digest FROM music_sync_files WHERE source=?;");
@@ -1549,7 +1611,7 @@ std::vector<SyncRemoval> missingFromServer(MusicIndex& index, const MusicFolder&
     std::vector<SyncRemoval> missing;
     while (rows.next()) {
         auto original = rows.text(0);
-        if (!originals.contains(original) && !audioStems.contains(syncAudioStem(original)))
+        if (!originals.contains(original) && !audioStems.contains(syncAudioStem(syncLocalPath(original, exfat))))
             missing.push_back({std::move(original), rows.text(1), rows.text(2)});
     }
     return missing;
@@ -1603,6 +1665,8 @@ MusicSyncResult syncMusicFolder(const std::filesystem::path& database, std::stri
     const SyncWorkspace scratch(root);
     const auto manifest = fetchSyncManifest(folder, scratch.path, stop);
     const auto& files = manifest.files;
+    const bool exfat = usesExfatNames(root);
+    const auto collisions = exfat ? exfatSyncCollisions(files, stop) : std::unordered_set<std::string>{};
     LocalSyncAudio localAudio;
     for (const auto& entry : collectMusic(root, stop)) {
         const auto relative = entry.path().lexically_relative(root).generic_string();
@@ -1621,10 +1685,13 @@ MusicSyncResult syncMusicFolder(const std::filesystem::path& database, std::stri
     for (const auto& file : files) {
         verifyRunning(stop);
         try {
-            const auto stem = syncAudioStem(file.relative);
+            const auto relative = syncLocalPath(file.relative, exfat);
+            const auto stem = syncAudioStem(relative);
+            if (!collisions.empty() && collisions.contains(syncDestinationKey(relative, stem)))
+                throw std::runtime_error("Multiple source files map to the same exFAT filename.");
             if (!stem.empty() && !songIds.insert(musicSongId(folder.idNamespace, file.relative)).second)
                 throw std::runtime_error("The server listed another file with the same song ID.");
-            switch (syncLibraryFile(index, folder, root, file, scratch.path, localAudio, stem, stop)) {
+            switch (syncLibraryFile(index, folder, root, file, relative, scratch.path, localAudio, stem, stop)) {
                 case SyncFileOutcome::Updated: ++result.updated; break;
                 case SyncFileOutcome::Unchanged: ++result.unchanged; break;
                 case SyncFileOutcome::Kept: ++result.kept; break;
@@ -1635,7 +1702,7 @@ MusicSyncResult syncMusicFolder(const std::filesystem::path& database, std::stri
         }
         progress.checked.fetch_add(1, std::memory_order_release);
     }
-    if (folder.syncRemoveDeleted && !missingFromServer(index, folder, files).empty()) {
+    if (folder.syncRemoveDeleted && !missingFromServer(index, folder, files, exfat).empty()) {
         if (!manifest.complete) {
             result.removalsUnavailable = true;
             return result;
@@ -1654,7 +1721,7 @@ MusicSyncResult syncMusicFolder(const std::filesystem::path& database, std::stri
             result.removalsUnavailable = true;
             return result;
         }
-        const auto missing = missingFromServer(index, folder, latest.files);
+        const auto missing = missingFromServer(index, folder, latest.files, exfat);
         progress.total.store(files.size() + missing.size(), std::memory_order_relaxed);
         for (const auto& file : missing) {
             try {
