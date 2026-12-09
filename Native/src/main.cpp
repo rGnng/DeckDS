@@ -564,7 +564,7 @@ void syncConfigFile(const std::filesystem::path& path)
 
 struct ExportPlaylist {
     struct Entry {
-        std::string songId;
+        std::string songId, libraryId;
         size_t position;
     };
     std::string id, name;
@@ -572,32 +572,29 @@ struct ExportPlaylist {
     bool starred = false;
 };
 
-std::vector<ExportPlaylist> playlistExportEntries(const Player& player, std::string_view libraryId)
+std::vector<ExportPlaylist> playlistExportEntries(const Player& player)
 {
     ExportPlaylist starred{{}, "Star", {}, true};
-    size_t starredPosition = 0;
     for (size_t i = 0; i < player.stars.size(); ++i) {
         if (!player.stars[i])
             continue;
         const auto& track = player.tracks[i];
-        if (track.libraryId == libraryId)
-            starred.tracks.push_back({std::string(track.id), starredPosition});
-        ++starredPosition;
+        starred.tracks.push_back({std::string(track.id), std::string(track.libraryId), starred.tracks.size()});
     }
     std::vector<ExportPlaylist> result;
+    result.reserve(player.playlists.size() + 1);
     result.push_back(std::move(starred));
     for (const auto& playlist : player.playlists) {
         ExportPlaylist exported{playlist.id, playlist.name, {}};
+        exported.tracks.reserve(playlist.tracks.size());
         for (size_t position = 0; position < playlist.tracks.size(); ++position) {
             const auto index = playlist.tracks[position];
             if (index < 0 || static_cast<size_t>(index) >= player.tracks.size())
                 continue;
             const auto& track = player.tracks[index];
-            if (track.libraryId == libraryId)
-                exported.tracks.push_back({std::string(track.id), position});
+            exported.tracks.push_back({std::string(track.id), std::string(track.libraryId), position});
         }
-        if (!exported.tracks.empty())
-            result.push_back(std::move(exported));
+        result.push_back(std::move(exported));
     }
     return result;
 }
@@ -618,12 +615,18 @@ std::string playlistPublisher(const std::filesystem::path& path)
     return id;
 }
 
-std::string playlistExportJson(std::string_view libraryId, std::string_view publisher,
+std::string playlistExportJson(std::string_view publisher, const std::vector<MusicFolder>& libraries,
                                const std::vector<ExportPlaylist>& playlists)
 {
     std::ostringstream json;
-    json << "{\n  \"version\":1,\n  \"libraryId\":" << jsonString(libraryId)
-         << ",\n  \"publisherId\":" << jsonString(publisher) << ",\n  \"playlists\":[";
+    json << "{\n  \"version\":2,\n  \"publisherId\":" << jsonString(publisher) << ",\n  \"libraries\":[";
+    for (size_t i = 0; i < libraries.size(); ++i) {
+        const auto& library = libraries[i];
+        if (i != 0)
+            json << ',';
+        json << "\n    {\"id\":" << jsonString(library.id) << ",\"identifier\":" << jsonString(library.identifier) << '}';
+    }
+    json << "\n  ],\n  \"playlists\":[";
     for (size_t i = 0; i < playlists.size(); ++i) {
         const auto& playlist = playlists[i];
         if (i != 0)
@@ -637,7 +640,8 @@ std::string playlistExportJson(std::string_view libraryId, std::string_view publ
             const auto& track = playlist.tracks[j];
             if (j != 0)
                 json << ',';
-            json << "{\"songId\":" << jsonString(track.songId) << ",\"position\":" << track.position << '}';
+            json << "{\"songId\":" << jsonString(track.songId) << ",\"libraryId\":" << jsonString(track.libraryId)
+                 << ",\"position\":" << track.position << '}';
         }
         json << "]}";
     }
@@ -700,7 +704,7 @@ struct LibraryConfigResult {
     std::vector<MusicFolder> folders;
     std::optional<MusicRelocation> relocation{};
     std::optional<MediaLibrary> catalog{};
-    std::optional<WebPlaylistExport> playlistExport{};
+    std::string playlistExport;
     MusicIdAliases aliases{}, renamedSongIds{};
     std::string backup, message, error;
     std::vector<std::string> removedSongIds;
@@ -1033,11 +1037,6 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         const auto target = command.target;
         const auto text = command.url;
         if (type == Type::LibraryExportPlaylists) {
-            const auto folder = std::ranges::find(libraryConfig.folders, target, &MusicFolder::id);
-            if (folder == libraryConfig.folders.end() || !musicIsUuid(folder->id)) {
-                failure("Choose a library to export.");
-                return;
-            }
             try {
                 const auto publisherPath = configFile("playlist-publisher-id");
                 if (settingsPath.empty() || publisherPath.empty())
@@ -1054,12 +1053,11 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                         throw std::runtime_error("DeckDS could not save the playlist IDs.");
                     syncConfigFile(settingsPath);
                 }
-                libraryJob = startMusicJob([folders = libraryConfig.folders, target, publisherPath,
-                                            playlists = playlistExportEntries(app.player, target)](std::stop_token) mutable {
+                libraryJob = startMusicJob([folders = libraryConfig.folders, publisherPath,
+                                            playlists = playlistExportEntries(app.player)](std::stop_token) mutable {
                     LibraryConfigResult result;
+                    result.playlistExport = playlistExportJson(playlistPublisher(publisherPath), folders, playlists);
                     result.folders = std::move(folders);
-                    result.playlistExport = WebPlaylistExport{
-                        target, playlistExportJson(target, playlistPublisher(publisherPath), playlists)};
                     return result;
                 });
             } catch (const std::exception& error) {
@@ -1616,8 +1614,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             nextWebPublish = 0;
             try {
                 auto result = libraryJob.get();
-                if (result.playlistExport)
-                    web.publishPlaylistExport(libraryConfig.revision, std::move(*result.playlistExport));
+                if (!result.playlistExport.empty())
+                    web.publishPlaylistExport(libraryConfig.revision, std::move(result.playlistExport));
                 const bool firstLibrary = !app.musicFolderSelected && !result.folders.empty();
                 setFolders(std::move(result.folders));
                 if (result.relocation) {

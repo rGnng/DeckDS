@@ -138,10 +138,6 @@ struct WebPlaybackCommand {
     std::string trackId{};
 };
 
-struct WebPlaylistExport {
-    std::string libraryId, json;
-};
-
 struct WebConfigCommand {
     enum class Type {
         QuickScan, FullScan, KeepMissing, RemoveMissing, Setting, Playback, OtaUrl, LibraryCachePath,
@@ -173,7 +169,7 @@ public:
     bool takeScreenshotRequest();
     void publishScreenshot(std::string png);
     void publishLibraryReport(uint64_t token, std::string report);
-    void publishPlaylistExport(uint64_t token, WebPlaylistExport snapshot);
+    void publishPlaylistExport(uint64_t token, std::string snapshot);
     std::vector<WebConfigCommand> takeCommands();
 
 private:

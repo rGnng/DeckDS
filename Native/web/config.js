@@ -585,10 +585,10 @@ function showLibraryConfig() {
   const busy = !state?.supported || state.busy || libraryEditor.pending || libraryAction;
   const folders = state?.folders;
   byId("library-add").disabled = busy;
+  byId("library-export-playlists").disabled = busy;
   byId("library-edit-save").disabled = busy;
   const edited = editedLibrary();
   const disabled = edited?.enabled === false;
-  byId("library-export-playlists").disabled = busy || !edited;
   byId("library-toggle").textContent = disabled ? "Enable" : "Disable";
   byId("library-toggle").disabled = busy || !edited;
   byId("library-delete").disabled = byId("library-delete-confirm").disabled = busy || !disabled;
@@ -655,16 +655,11 @@ function editLibraryFolder(action, folder) {
   byId("library-sync-quality").value = String(folder?.syncQuality ?? 256);
   byId("library-sync-remove-deleted").checked = folder?.syncRemoveDeleted !== false;
   byId("library-relocate-path").value = "";
-  showLibraryEditMessage("");
+  showText("library-edit-message", "");
   byId("library-edit-save").textContent = add ? "Add" : "Save";
   showLibraryView("edit", add ? "Add Library" : "Edit Library");
   libraryEditor.dialog.showModal();
   (add ? path : identifier).focus();
-}
-
-function showLibraryEditMessage(text, error = true) {
-  byId("library-edit-message").classList.toggle("text-danger", error && Boolean(text));
-  showText("library-edit-message", text);
 }
 
 async function runLibraryAction(action, body = "") {
@@ -716,41 +711,37 @@ function showRelocationPreview(result) {
 }
 
 byId("library-add").addEventListener("click", () => editLibraryFolder("add", null));
+byId("library-export-playlists").addEventListener("click", async () => {
+  try {
+    const result = await runLibraryAction("export-playlists");
+    const response = await fetch(`/api/library/playlists?export=${result.revision}`, { cache: "no-store" });
+    if (!response.ok) throw new Error((await response.json()).error || "Could not download playlists.");
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "deckds-playlists.json";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    libraryError = error.message;
+    showLibraryConfig();
+  }
+});
 byId("library-edit-back").addEventListener("click", () => libraryEditor.dialog.close());
 byId("library-preview-back").addEventListener("click", () => {
   showLibraryView("edit", "Edit Library");
   byId("library-relocate-path").focus();
 });
-byId("library-export-playlists").addEventListener("click", async () => {
-  const folder = editedLibrary();
-  if (!folder) return;
-  showLibraryEditMessage("");
-  try {
-    const result = await runLibraryAction("export-playlists", folder.id);
-    const params = new URLSearchParams({ export: result.revision, library: folder.id });
-    const response = await fetch(`/api/library/playlists?${params}`, { cache: "no-store" });
-    if (!response.ok) throw new Error((await response.json()).error || "Could not download playlists.");
-    const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${folder.id}.json`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showLibraryEditMessage("Playlist download started.", false);
-  } catch (error) {
-    showLibraryEditMessage(error.message);
-  }
-});
 byId("library-toggle").addEventListener("click", async () => {
   const folder = editedLibrary();
   if (!folder) return;
-  showLibraryEditMessage("");
+  showText("library-edit-message", "");
   try {
     await runLibraryAction(folder.enabled === false ? "enable" : "disable", folder.id);
   } catch (error) {
-    showLibraryEditMessage(error.message);
+    showText("library-edit-message", error.message);
   }
 });
 byId("library-delete").addEventListener("click", () => {
@@ -785,10 +776,10 @@ byId("library-edit-form").addEventListener("submit", async (event) => {
   const destination = byId("library-relocate-path").value;
   const relocate = !add && destination.trim() !== "";
   const values = [add ? byId("library-path").value : folder.id];
-  showLibraryEditMessage("");
+  showText("library-edit-message", "");
   const url = networkUrl(byId("library-sync-url").value, true);
   if (url === null || /[?#]/.test(url)) {
-    showLibraryEditMessage("Enter a Sync URL with a server address.");
+    showText("library-edit-message", "Enter a Sync URL with a server address.");
     return;
   }
   if (relocate) values.push(destination);
@@ -799,7 +790,7 @@ byId("library-edit-form").addEventListener("submit", async (event) => {
     if (relocate) showRelocationPreview(result);
     else libraryEditor.dialog.close();
   } catch (error) {
-    showLibraryEditMessage(error.message);
+    showText("library-edit-message", error.message);
   }
 });
 byId("library-apply").addEventListener("click", async () => {

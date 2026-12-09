@@ -385,7 +385,7 @@ struct WebConfig::Server {
     bool screenshotRequested = false;
     std::string libraryReport;
     uint64_t libraryReportToken = 0;
-    WebPlaylistExport playlistExport;
+    std::string playlistExport;
     uint64_t playlistExportToken = 0;
     std::vector<WebConfigCommand> commands;
     std::string playbackTrackId;
@@ -506,12 +506,12 @@ struct WebConfig::Server {
                 return errorResponse(connection, 400, "Open a library preview first.");
             command.type = Type::LibraryApply;
             command.review = *token;
-        } else if (action == "enable" || action == "disable" || action == "delete" || action == "sync" ||
-                   action == "export-playlists") {
+        } else if (action == "export-playlists" && body.empty()) {
+            command.type = Type::LibraryExportPlaylists;
+        } else if (action == "enable" || action == "disable" || action == "delete" || action == "sync") {
             if (body.empty() || std::ranges::any_of(body, [](unsigned char ch) { return ch <= 32 || ch == 127; }))
                 return errorResponse(connection, 400, "Choose a library.");
             command.type = action == "sync" ? Type::LibrarySync :
-                           action == "export-playlists" ? Type::LibraryExportPlaylists :
                            action == "delete" ? Type::LibraryDelete : Type::LibrarySetEnabled;
             command.target = body;
             command.value = action == "enable";
@@ -696,13 +696,11 @@ struct WebConfig::Server {
                 return respond(connection, 200, "application/json", state);
             if (path == "/api/library/playlists") {
                 const char* requested = MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "export");
-                const char* library = MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "library");
                 const auto token = requested ? number<uint64_t>(requested) : std::nullopt;
-                if (!token || *token != playlistExportToken || !library || library != playlistExport.libraryId ||
-                    playlistExport.json.empty())
+                if (!token || *token != playlistExportToken || playlistExport.empty())
                     return errorResponse(connection, 404, "Playlist export unavailable. Try downloading again.");
-                return respond(connection, 200, "application/json", playlistExport.json, "Content-Disposition",
-                               "attachment; filename=\"" + playlistExport.libraryId + ".json\"");
+                return respond(connection, 200, "application/json", playlistExport, "Content-Disposition",
+                               "attachment; filename=\"deckds-playlists.json\"");
             }
             if (path == "/api/library/unmatched") {
                 const char* requested = MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "preview");
@@ -877,7 +875,7 @@ void WebConfig::stop()
     server->screenshotRequested = false;
     server->libraryReport.clear();
     server->libraryReportToken = 0;
-    server->playlistExport = {};
+    server->playlistExport.clear();
     server->playlistExportToken = 0;
     server->librarySupported = server->libraryBusy = false;
 }
@@ -928,7 +926,7 @@ void WebConfig::publishLibraryReport(uint64_t token, std::string report)
     server->libraryReport = std::move(report);
 }
 
-void WebConfig::publishPlaylistExport(uint64_t token, WebPlaylistExport snapshot)
+void WebConfig::publishPlaylistExport(uint64_t token, std::string snapshot)
 {
     const std::lock_guard lock(server->mutex);
     server->playlistExportToken = token;
@@ -954,6 +952,6 @@ void WebConfig::publishDebug(const WebDebugState&) {}
 bool WebConfig::takeScreenshotRequest() { return false; }
 void WebConfig::publishScreenshot(std::string) {}
 void WebConfig::publishLibraryReport(uint64_t, std::string) {}
-void WebConfig::publishPlaylistExport(uint64_t, WebPlaylistExport) {}
+void WebConfig::publishPlaylistExport(uint64_t, std::string) {}
 std::vector<WebConfigCommand> WebConfig::takeCommands() { return {}; }
 #endif
