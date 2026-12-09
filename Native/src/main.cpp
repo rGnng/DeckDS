@@ -611,28 +611,13 @@ std::string playlistPublisher(const std::filesystem::path& path)
     return id;
 }
 
-std::string writePlaylistExport(const MusicFolder& folder, const std::filesystem::path& publisherPath,
-                                std::string_view playlists)
+std::string playlistExportJson(std::string_view libraryId, std::string_view publisher, std::string_view playlists)
 {
-    const auto publisher = playlistPublisher(publisherPath);
-    const auto root = std::filesystem::path(folder.root);
-    const auto metadata = root / ".audiotransfer";
-    const auto collections = metadata / "collections";
-    std::error_code error;
-    std::filesystem::create_directory(metadata, error);
-    if (!error)
-        std::filesystem::create_directory(collections, error);
-    if (error)
-        throw std::runtime_error("DeckDS could not create the playlist export folder. " + error.message());
-
-    const auto file = collections / (folder.id + ".json");
-    std::string json = "{\n  \"version\":1,\n  \"libraryId\":" + jsonString(folder.id) +
+    std::string json = "{\n  \"version\":1,\n  \"libraryId\":" + jsonString(libraryId) +
         ",\n  \"publisherId\":" + jsonString(publisher) + ",\n  \"playlists\":";
     json += playlists;
     json += "\n}\n";
-    if (!saveConfigFile(file, json))
-        throw std::runtime_error("DeckDS could not write the playlist export.");
-    return file.lexically_relative(root).generic_string();
+    return json;
 }
 
 WebConfigState::UrlSetting loadWebUrl(const std::filesystem::path& path, bool (*valid)(std::string_view))
@@ -690,6 +675,7 @@ struct LibraryConfigResult {
     std::vector<MusicFolder> folders;
     std::optional<MusicRelocation> relocation{};
     std::optional<MediaLibrary> catalog{};
+    std::optional<WebPlaylistExport> playlistExport{};
     MusicIdAliases aliases{}, renamedSongIds{};
     std::string backup, message, error;
     std::vector<std::string> removedSongIds;
@@ -1043,11 +1029,12 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                         throw std::runtime_error("DeckDS could not save the playlist IDs.");
                     syncConfigFile(settingsPath);
                 }
-                libraryJob = startMusicJob([folders = libraryConfig.folders, folder = *folder, publisherPath,
-                                            playlists = playlistExportEntries(app.player, folder->id)](std::stop_token) mutable {
+                libraryJob = startMusicJob([folders = libraryConfig.folders, target, publisherPath,
+                                            playlists = playlistExportEntries(app.player, target)](std::stop_token) mutable {
                     LibraryConfigResult result;
                     result.folders = std::move(folders);
-                    result.message = "Exported playlists to " + writePlaylistExport(folder, publisherPath, playlists);
+                    result.playlistExport = WebPlaylistExport{
+                        target, playlistExportJson(target, playlistPublisher(publisherPath), playlists)};
                     return result;
                 });
             } catch (const std::exception& error) {
@@ -1604,6 +1591,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             nextWebPublish = 0;
             try {
                 auto result = libraryJob.get();
+                if (result.playlistExport)
+                    web.publishPlaylistExport(libraryConfig.revision, std::move(*result.playlistExport));
                 const bool firstLibrary = !app.musicFolderSelected && !result.folders.empty();
                 setFolders(std::move(result.folders));
                 if (result.relocation) {

@@ -727,7 +727,18 @@ byId("library-export-playlists").addEventListener("click", async () => {
   showLibraryEditMessage("");
   try {
     const result = await runLibraryAction("export-playlists", folder.id);
-    showLibraryEditMessage(result.message, false);
+    const params = new URLSearchParams({ export: result.revision, library: folder.id });
+    const response = await fetch(`/api/library/playlists?${params}`, { cache: "no-store" });
+    if (!response.ok) throw new Error((await response.json()).error || "Could not download playlists.");
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${folder.id}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showLibraryEditMessage("Playlist download started.", false);
   } catch (error) {
     showLibraryEditMessage(error.message);
   }
