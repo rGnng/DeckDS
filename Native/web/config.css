@@ -86,9 +86,6 @@ main.container { max-width: 960px; }
 .library-title-actions { white-space: nowrap; }
 #library-folders { max-height: 13rem; }
 .device-row.library-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: .125rem; }
-.library-row-title { display: flex; align-items: baseline; gap: .5rem; }
-.library-row-title > span { min-width: 0; }
-.library-row-namespace { flex: 0 0 auto; max-width: 75%; color: #8c8c8c; font-size: .875em; }
 #library-toggle { min-width: 4rem; }
 .library-preview-items { max-height: 11rem; overflow: auto; overflow-wrap: anywhere; }
 @container (max-width: 420px) {

@@ -561,18 +561,8 @@ function libraryFolderRow(folder) {
     sync,
   ]);
   row.classList.add("library-row");
-  const title = row.firstElementChild.firstElementChild;
-  title.classList.add("library-row-title");
-  const name = document.createElement("span");
-  name.className = "text-truncate";
-  name.textContent = folder.identifier;
-  const namespace = document.createElement("span");
-  namespace.className = "library-row-namespace text-truncate";
-  namespace.textContent = `Namespace ${folder.namespace || "—"}`;
-  namespace.title = folder.namespace;
-  title.replaceChildren(name, namespace);
   if (folder.enabled === false) {
-    const path = title.nextElementSibling;
+    const path = row.firstElementChild.lastElementChild;
     path.classList.add("d-flex", "gap-2");
     const location = document.createElement("span");
     location.className = "text-truncate";

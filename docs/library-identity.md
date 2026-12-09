@@ -13,7 +13,7 @@ A library has a permanent library UUID, an editable identifier, and a stored nam
 | Original root | DeckDS’s record of the initial root. It also locates the old per-folder playback settings on upgrade. | Set on creation and retained after relocation. |
 | Sync URL | Optional per-library connection setting. | Set or cleared in Add or Edit. |
 
-The Library row shows the editable identifier and the stored namespace separately. A dash denotes an empty stored namespace. The browser reads the value from SQLite through `libraryConfig.folders[].namespace` in `GET /api/state`. [DeckDS Web Config serialization](../Native/src/web_config.cpp#L211) [DeckDS library row](../Native/web/config.js#L479) [Tracks settings row](https://github.com/rGnng/tracks/blob/37fb805bd99686bea424607671a2d0bbbb35a04a/Sources/Audia/AudiaApp.swift#L965-L988) [WebTracks library row](https://github.com/rGnng/webtracks/blob/64147628b580a3abe80b33b07390d7600160e1a2/static/js/app.js#L4476-L4486)
+The DeckDS Library row shows the editable identifier. For diagnostics, `GET /api/state` exposes the stored namespace as `libraryConfig.folders[].namespace`. [DeckDS Web Config serialization](../Native/src/web_config.cpp#L211)
 
 ## Exact UUID inputs
 
@@ -116,7 +116,7 @@ The earlier DeckDS single-folder index used `music_folder` and `music_files`. It
 - **Same normalized path within one namespace.** Two distinct files whose paths collapse under NFC produce the same UUID input. A collision can also arise from literal separators in the inputs because the shared formulas concatenate the fields without escaping. DeckDS checks generated IDs during indexing and identifier edits and reports collisions.
 - **Missing or offline file.** The indexed relative path still supplies the song UUID. Album and artist IDs come from available metadata. Relocate can keep an unmatched entry for later review. Removing a missing entry removes aliases to that entry.
 - **Interrupted identifier save.** A failure before SQLite commit leaves the previous namespace in effect. If the commit succeeds before the playback settings are written, aliases resolve the saved references against the new namespace.
-- **Identifier changed but UUID unchanged.** Compare both columns. A casing-only edit can keep the same normalized namespace. If an older version saved two differing values, save the identifier in Edit to apply its namespace.
+- **Identifier changed but UUID unchanged.** Check the identifier and namespace in `GET /api/state`. A casing-only edit can keep the same normalized namespace. If an older version saved two differing values, save the identifier in Edit to apply its namespace.
 - **Track UUID differs across apps.** Compare the stored current namespaces and the entire relative path with its case and extension. For album or artist UUIDs, compare the effective identity tags and whether the album uses the album artist’s ID. For UUID links, first decode both representations to the same 16 bytes.
 
 The following SQL statements are read-only checks for an open DeckDS index.
