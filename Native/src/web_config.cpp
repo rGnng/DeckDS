@@ -1,4 +1,5 @@
 #include "web_config.hpp"
+#include "json_string.hpp"
 
 #include <algorithm>
 
@@ -106,25 +107,6 @@ bool acceptsHost(MHD_Connection* connection, std::string_view host, std::string_
         return true;
     char ip[INET_ADDRSTRLEN]{};
     return inet_ntop(AF_INET, &local.sin_addr, ip, sizeof(ip)) && host == std::string(ip) + ':' + std::to_string(port);
-}
-
-std::string jsonString(std::string_view value)
-{
-    constexpr std::string_view hex = "0123456789abcdef";
-    std::string encoded = "\"";
-    for (const unsigned char ch : value) {
-        if (ch == '"' || ch == '\\')
-            encoded += '\\';
-        if (ch < 32) {
-            encoded += "\\u00";
-            encoded += hex[ch >> 4];
-            encoded += hex[ch & 15];
-        } else {
-            encoded += static_cast<char>(ch);
-        }
-    }
-    encoded += '"';
-    return encoded;
 }
 
 void writeScan(std::ostream& output, const std::optional<WebConfigState::Scan>& scan)
@@ -510,7 +492,7 @@ struct WebConfig::Server {
         if (libraryBusy || std::ranges::any_of(commands, [](const auto& command) {
                 return command.type == Type::LibraryAdd || command.type == Type::LibraryRename || command.type == Type::LibrarySyncUrl ||
                        command.type == Type::LibrarySetEnabled || command.type == Type::LibraryDelete || command.type == Type::LibrarySync ||
-                       command.type == Type::LibraryPreviewRelocate ||
+                       command.type == Type::LibraryExportPlaylists || command.type == Type::LibraryPreviewRelocate ||
                        command.type == Type::LibraryApply;
             }))
             return errorResponse(connection, 409, "Wait for the current library operation to finish.");
@@ -522,10 +504,12 @@ struct WebConfig::Server {
                 return errorResponse(connection, 400, "Open a library preview first.");
             command.type = Type::LibraryApply;
             command.review = *token;
-        } else if (action == "enable" || action == "disable" || action == "delete" || action == "sync") {
+        } else if (action == "enable" || action == "disable" || action == "delete" || action == "sync" ||
+                   action == "export-playlists") {
             if (body.empty() || std::ranges::any_of(body, [](unsigned char ch) { return ch <= 32 || ch == 127; }))
                 return errorResponse(connection, 400, "Choose a library.");
             command.type = action == "sync" ? Type::LibrarySync :
+                           action == "export-playlists" ? Type::LibraryExportPlaylists :
                            action == "delete" ? Type::LibraryDelete : Type::LibrarySetEnabled;
             command.target = body;
             command.value = action == "enable";

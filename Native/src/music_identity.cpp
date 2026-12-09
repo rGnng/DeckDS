@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <new>
+#include <random>
 #include <stdexcept>
 #include <utility>
 
@@ -115,10 +116,8 @@ std::string normalized(std::string_view value, bool trim, bool lower)
 #endif
 }
 
-std::string stableUuid(std::string_view key)
+std::string uuidString(const std::array<uint8_t, 16>& bytes)
 {
-    std::array<uint8_t, 16> bytes{};
-    av_md5_sum(bytes.data(), reinterpret_cast<const uint8_t*>(key.data()), key.size());
     constexpr std::string_view hex = "0123456789ABCDEF";
     std::string result;
     result.reserve(36);
@@ -130,12 +129,43 @@ std::string stableUuid(std::string_view key)
     }
     return result;
 }
+
+std::string stableUuid(std::string_view key)
+{
+    std::array<uint8_t, 16> bytes{};
+    av_md5_sum(bytes.data(), reinterpret_cast<const uint8_t*>(key.data()), key.size());
+    return uuidString(bytes);
+}
 }
 
 std::string musicIdentifier(std::string_view value) { return normalized(value, true, false); }
 std::string musicNamespace(std::string_view value) { return normalized(value, true, true); }
 std::string musicPathComparisonKey(std::string_view relative) { return normalized(relative, false, true); }
 std::string musicLibraryId(std::string_view root) { return stableUuid("library|" + std::string(root)); }
+
+std::string musicRandomUuid()
+{
+    std::random_device random;
+    std::array<uint8_t, 16> bytes{};
+    for (auto& byte : bytes)
+        byte = static_cast<uint8_t>(random());
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    return uuidString(bytes);
+}
+
+bool musicIsUuid(std::string_view value)
+{
+    if (value.size() != 36)
+        return false;
+    for (size_t i = 0; i < value.size(); ++i) {
+        const auto allowed = i == 8 || i == 13 || i == 18 || i == 23
+            ? std::string_view("-") : std::string_view("0123456789ABCDEFabcdef");
+        if (allowed.find(value[i]) == std::string_view::npos)
+            return false;
+    }
+    return true;
+}
 
 std::string musicSongId(std::string_view nameSpace, std::string_view relative)
 {

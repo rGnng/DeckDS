@@ -237,8 +237,9 @@
         <label class="form-label" for="library-relocate-path">Relocate to</label>
         <input id="library-relocate-path" class="form-control" maxlength="4096" placeholder="Absolute folder path" autocomplete="off" spellcheck="false">
       </div>
-      <p id="library-edit-message" class="library-feedback small text-danger text-truncate mt-2 mb-0" role="alert"></p>
-      <div id="library-state-actions" class="d-flex gap-2 mt-2" hidden>
+      <p id="library-edit-message" class="library-feedback small text-truncate mt-2 mb-0" role="status"></p>
+      <div id="library-state-actions" class="d-flex flex-wrap gap-2 mt-2" hidden>
+        <button id="library-export-playlists" type="button" class="btn btn-sm btn-outline-secondary">Export playlists</button>
         <button id="library-toggle" type="button" class="btn btn-sm btn-outline-secondary">Disable</button>
         <button id="library-delete" type="button" class="btn btn-sm btn-outline-danger" disabled>Delete</button>
       </div>

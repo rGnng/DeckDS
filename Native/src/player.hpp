@@ -35,6 +35,7 @@ struct SfxAsset { std::string_view cue; double start, end, duration, gain, delay
 struct Playlist {
     std::string name;
     std::vector<int> tracks;
+    std::string id{};
 };
 
 class Player {

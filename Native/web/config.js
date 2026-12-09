@@ -588,6 +588,7 @@ function showLibraryConfig() {
   byId("library-edit-save").disabled = busy;
   const edited = editedLibrary();
   const disabled = edited?.enabled === false;
+  byId("library-export-playlists").disabled = busy || !edited;
   byId("library-toggle").textContent = disabled ? "Enable" : "Disable";
   byId("library-toggle").disabled = busy || !edited;
   byId("library-delete").disabled = byId("library-delete-confirm").disabled = busy || !disabled;
@@ -654,11 +655,16 @@ function editLibraryFolder(action, folder) {
   byId("library-sync-quality").value = String(folder?.syncQuality ?? 256);
   byId("library-sync-remove-deleted").checked = folder?.syncRemoveDeleted !== false;
   byId("library-relocate-path").value = "";
-  byId("library-edit-message").textContent = "";
+  showLibraryEditMessage("");
   byId("library-edit-save").textContent = add ? "Add" : "Save";
   showLibraryView("edit", add ? "Add Library" : "Edit Library");
   libraryEditor.dialog.showModal();
   (add ? path : identifier).focus();
+}
+
+function showLibraryEditMessage(text, error = true) {
+  byId("library-edit-message").classList.toggle("text-danger", error && Boolean(text));
+  showText("library-edit-message", text);
 }
 
 async function runLibraryAction(action, body = "") {
@@ -715,14 +721,25 @@ byId("library-preview-back").addEventListener("click", () => {
   showLibraryView("edit", "Edit Library");
   byId("library-relocate-path").focus();
 });
+byId("library-export-playlists").addEventListener("click", async () => {
+  const folder = editedLibrary();
+  if (!folder) return;
+  showLibraryEditMessage("");
+  try {
+    const result = await runLibraryAction("export-playlists", folder.id);
+    showLibraryEditMessage(result.message, false);
+  } catch (error) {
+    showLibraryEditMessage(error.message);
+  }
+});
 byId("library-toggle").addEventListener("click", async () => {
   const folder = editedLibrary();
   if (!folder) return;
-  showText("library-edit-message", "");
+  showLibraryEditMessage("");
   try {
     await runLibraryAction(folder.enabled === false ? "enable" : "disable", folder.id);
   } catch (error) {
-    showText("library-edit-message", error.message);
+    showLibraryEditMessage(error.message);
   }
 });
 byId("library-delete").addEventListener("click", () => {
@@ -757,10 +774,10 @@ byId("library-edit-form").addEventListener("submit", async (event) => {
   const destination = byId("library-relocate-path").value;
   const relocate = !add && destination.trim() !== "";
   const values = [add ? byId("library-path").value : folder.id];
-  showText("library-edit-message", "");
+  showLibraryEditMessage("");
   const url = networkUrl(byId("library-sync-url").value, true);
   if (url === null || /[?#]/.test(url)) {
-    showText("library-edit-message", "Enter a Sync URL with a server address.");
+    showLibraryEditMessage("Enter a Sync URL with a server address.");
     return;
   }
   if (relocate) values.push(destination);
@@ -771,7 +788,7 @@ byId("library-edit-form").addEventListener("submit", async (event) => {
     if (relocate) showRelocationPreview(result);
     else libraryEditor.dialog.close();
   } catch (error) {
-    showText("library-edit-message", error.message);
+    showLibraryEditMessage(error.message);
   }
 });
 byId("library-apply").addEventListener("click", async () => {

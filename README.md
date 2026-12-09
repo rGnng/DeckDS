@@ -61,6 +61,8 @@ Set **Sync URL** and **Sync Quality** in the library’s **Add** or **Edit** dia
 
 **Library** lists music folders by their identifiers. Use **Add** to add a folder and **Edit** to update its settings. Saving a changed identifier updates that library’s namespace and song IDs immediately. Queue, history, playlists, and stars follow the change during playback. Album and artist IDs still derive from the tags. Fill in **Relocate to** in **Edit** to preview matches by full relative path and review unmatched files before moving.
 
+Choose **Edit → Export playlists** to write `.audiotransfer/collections/<library-uuid>.json` inside that library. The JSON contains the publisher UUID and each playlist’s UUID, name, and song UUIDs with their zero-based positions in the full playlist. Exporting again replaces that library’s snapshot, including when its playlist list is empty.
+
 Use **Disable** in **Edit** to take a library out of browsing, scanning, and playback. **Delete** is available for disabled libraries. After confirmation, DeckDS backs up the index and playback settings, then removes the library’s indexed tracks and their playlist references. Audio files stay on disk.
 
 See [Library namespaces and UUIDs](docs/library-identity.md) for the ID formulas, database writes, and upgrade behavior.

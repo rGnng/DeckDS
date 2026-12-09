@@ -1,4 +1,5 @@
 #include "deck_ui.hpp"
+#include "music_identity.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -137,6 +138,10 @@ bool DeckUi::loadSettings(std::istream& settings, const MusicIdAliases& aliases)
             player.playlists.clear();
         } else if (key == "playlist") {
             player.playlists.push_back({std::move(name), readTrackList(input)});
+        } else if (key == "playlist-id" && !player.playlists.empty()) {
+            std::string id;
+            if (input >> id && musicIsUuid(id))
+                player.playlists.back().id = std::move(id);
         }
     }
 
@@ -215,5 +220,7 @@ void DeckUi::saveSettings(std::ostream& settings) const
     for (const auto& playlist : player.playlists) {
         settings << "playlist " << std::quoted(playlist.name);
         writeTrackList(playlist.tracks);
+        if (!playlist.id.empty())
+            settings << "playlist-id " << playlist.id << '\n';
     }
 }

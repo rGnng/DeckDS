@@ -142,7 +142,8 @@ struct WebConfigCommand {
     enum class Type {
         QuickScan, FullScan, KeepMissing, RemoveMissing, Setting, Playback, OtaUrl, LibraryCachePath,
         WifiScan, WifiConnect, WifiConnectManual, BluetoothRefreshPaired, BluetoothScan, BluetoothConnect, BluetoothForget,
-        LibraryAdd, LibraryRename, LibrarySync, LibrarySyncUrl, LibrarySetEnabled, LibraryDelete, LibraryPreviewRelocate, LibraryApply
+        LibraryAdd, LibraryRename, LibrarySync, LibrarySyncUrl, LibraryExportPlaylists, LibrarySetEnabled, LibraryDelete,
+        LibraryPreviewRelocate, LibraryApply
     } type;
     uint64_t review = 0;
     WebSetting setting = WebSetting::Theme;

@@ -1,5 +1,7 @@
 #include "config_directory.hpp"
+#include "json_string.hpp"
 #include "library_sync.hpp"
+#include "music_identity.hpp"
 #include "studio.hpp"
 #include "mpris.hpp"
 #include "startup.hpp"
@@ -560,6 +562,79 @@ void syncConfigFile(const std::filesystem::path& path)
 #endif
 }
 
+std::string playlistExportEntries(const Player& player, std::string_view libraryId)
+{
+    std::ostringstream json;
+    json << '[';
+    bool firstPlaylist = true;
+    for (const auto& playlist : player.playlists) {
+        bool firstTrack = true;
+        for (size_t position = 0; position < playlist.tracks.size(); ++position) {
+            const auto index = playlist.tracks[position];
+            if (index < 0 || static_cast<size_t>(index) >= player.tracks.size())
+                continue;
+            const auto& track = player.tracks[index];
+            if (track.libraryId != libraryId)
+                continue;
+            if (std::exchange(firstTrack, false)) {
+                if (!std::exchange(firstPlaylist, false))
+                    json << ',';
+                json << "\n    {\"id\":" << jsonString(playlist.id) << ",\"name\":" << jsonString(playlist.name)
+                     << ",\"tracks\":[";
+            } else {
+                json << ',';
+            }
+            json << "{\"songId\":" << jsonString(track.id) << ",\"position\":" << position << '}';
+        }
+        if (!firstTrack)
+            json << "]}";
+    }
+    if (!firstPlaylist)
+        json << "\n  ";
+    json << ']';
+    return std::move(json).str();
+}
+
+std::string playlistPublisher(const std::filesystem::path& path)
+{
+    if (std::filesystem::exists(path)) {
+        std::ifstream input(path);
+        std::string id;
+        if (input >> id && musicIsUuid(id))
+            return id;
+        throw std::runtime_error("DeckDS could not read the playlist publisher ID.");
+    }
+    auto id = musicRandomUuid();
+    if (!saveConfigFile(path, id + '\n'))
+        throw std::runtime_error("DeckDS could not save the playlist publisher ID.");
+    syncConfigFile(path);
+    return id;
+}
+
+std::string writePlaylistExport(const MusicFolder& folder, const std::filesystem::path& publisherPath,
+                                std::string_view playlists)
+{
+    const auto publisher = playlistPublisher(publisherPath);
+    const auto root = std::filesystem::path(folder.root);
+    const auto metadata = root / ".audiotransfer";
+    const auto collections = metadata / "collections";
+    std::error_code error;
+    std::filesystem::create_directory(metadata, error);
+    if (!error)
+        std::filesystem::create_directory(collections, error);
+    if (error)
+        throw std::runtime_error("DeckDS could not create the playlist export folder. " + error.message());
+
+    const auto file = collections / (folder.id + ".json");
+    std::string json = "{\n  \"version\":1,\n  \"libraryId\":" + jsonString(folder.id) +
+        ",\n  \"publisherId\":" + jsonString(publisher) + ",\n  \"playlists\":";
+    json += playlists;
+    json += "\n}\n";
+    if (!saveConfigFile(file, json))
+        throw std::runtime_error("DeckDS could not write the playlist export.");
+    return file.lexically_relative(root).generic_string();
+}
+
 WebConfigState::UrlSetting loadWebUrl(const std::filesystem::path& path, bool (*valid)(std::string_view))
 {
     WebConfigState::UrlSetting setting;
@@ -946,6 +1021,40 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         const auto type = command.type;
         const auto target = command.target;
         const auto text = command.url;
+        if (type == Type::LibraryExportPlaylists) {
+            const auto folder = std::ranges::find(libraryConfig.folders, target, &MusicFolder::id);
+            if (folder == libraryConfig.folders.end() || !musicIsUuid(folder->id)) {
+                failure("Choose a library to export.");
+                return;
+            }
+            try {
+                const auto publisherPath = configFile("playlist-publisher-id");
+                if (settingsPath.empty() || publisherPath.empty())
+                    throw std::runtime_error("DeckDS could not locate its configuration folder.");
+                for (auto& playlist : app.player.playlists) {
+                    if (playlist.id.empty()) {
+                        playlist.id = musicRandomUuid();
+                        settingsNeedWrite = true;
+                    }
+                }
+                if (settingsNeedWrite) {
+                    saveChangedSettings();
+                    if (settingsNeedWrite)
+                        throw std::runtime_error("DeckDS could not save the playlist IDs.");
+                    syncConfigFile(settingsPath);
+                }
+                libraryJob = startMusicJob([folders = libraryConfig.folders, folder = *folder, publisherPath,
+                                            playlists = playlistExportEntries(app.player, folder->id)](std::stop_token) mutable {
+                    LibraryConfigResult result;
+                    result.folders = std::move(folders);
+                    result.message = "Exported playlists to " + writePlaylistExport(folder, publisherPath, playlists);
+                    return result;
+                });
+            } catch (const std::exception& error) {
+                failure(error.what());
+            }
+            return;
+        }
         if (type == Type::LibraryApply || type == Type::LibraryDelete) {
             const bool deleting = type == Type::LibraryDelete;
             if (type == Type::LibraryApply && (!relocationPreview || !libraryConfig.preview || libraryConfig.preview->token != command.review)) {
@@ -1394,6 +1503,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 case Type::LibraryRename:
                 case Type::LibrarySync:
                 case Type::LibrarySyncUrl:
+                case Type::LibraryExportPlaylists:
                 case Type::LibrarySetEnabled:
                 case Type::LibraryDelete:
                 case Type::LibraryPreviewRelocate:
