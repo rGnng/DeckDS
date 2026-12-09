@@ -167,7 +167,9 @@ open Native/build/DeckDS.app
 
 On Linux, install CMake and the SDL3, SDL3_ttf and SDL3_image development packages with SDL_image SVG support. Configure and build with the same commands, omitting the Homebrew prefix if the libraries are installed system-wide. Launch `Native/build/DeckDS`.
 
-The Audio Output sheet models the RG DS Plus headphone DAC, speakers, and Bluetooth output. Bluetooth pairing uses demo devices on macOS. On Linux, install the GIO development package (`gio-2.0` in pkg-config) at build time and run with BlueZ and an enabled adapter to discover and pair audio devices. Playback in the preview uses the host’s default audio output.
+The **Audio** tab beside **Settings** lists the built-in and Bluetooth outputs. On the handheld, the first lower-left button cycles **Settings**, **Audio**, and closed. The second lower-left button opens **Audio** directly. **Select** stars or unstars the current track. With a paired device selected, press **Y** twice to unpair it. Compatible AirPods report individual earbud battery levels and can expose Noise Control in the **Audio** tab.
+
+Bluetooth pairing uses demo devices on macOS. On Linux, install the GIO development package (`gio-2.0` in pkg-config) at build time and run with BlueZ and an enabled adapter to discover and pair audio devices. Playback in the preview uses the host’s default audio output.
 
 Run with `--bluetooth-demo` to open Audio Output with ten simulated paired devices. On macOS, use `open -n Native/build/DeckDS.app --args --bluetooth-demo`. Changes to the simulated devices are discarded on exit.
 
@@ -175,7 +177,7 @@ The main window scales two fixed 1024 × 768 panels. The right panel provides cl
 
 Click the lower panel to simulate touch. Use **Keys** for keyboard shortcuts or **F2** to cycle display modes. Run with `--panels` to preview the two panels in separate windows. On macOS, use `open Native/build/DeckDS.app --args --panels`.
 
-In the preview, **Space** controls playback, **C** cycles the top views, **Q/E** switch tabs, **/** opens the search keypad, and **Tab** opens Deck Settings.
+In the preview, **Space** controls playback, **C** cycles the top views, **Q/E** switch tabs, and **/** opens search. **D** cycles **Settings**, **Audio**, and closed. **O** opens **Audio**, and **Tab** stars or unstars the current track.
 
 For music library and playback testing, install FFmpeg and SQLite development libraries and pkg-config, then configure and rebuild. On macOS, use `brew install ffmpeg pkgconf` and the SQLite library from the macOS SDK. On Debian or Ubuntu, install `pkg-config libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libsqlite3-dev libicu-dev`.
 

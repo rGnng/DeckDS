@@ -4,13 +4,25 @@
 #include <utility>
 
 namespace {
+void keepAccessoryDetails(const BluetoothPairing::Device& previous, BluetoothPairing::Device& current)
+{
+    if (!previous.connected || !current.connected || !previous.airPods || !current.airPods)
+        return;
+    if (!current.airPods->noise)
+        current.airPods->noise = previous.airPods->noise;
+    if (!current.airPods->info)
+        current.airPods->info = previous.airPods->info;
+}
+
 void mergeDevice(std::vector<BluetoothPairing::Device>& devices, BluetoothPairing::Device device)
 {
     const auto existing = std::ranges::find(devices, device.id, &BluetoothPairing::Device::id);
     if (existing == devices.end())
         devices.push_back(std::move(device));
-    else
+    else {
+        keepAccessoryDetails(*existing, device);
         *existing = std::move(device);
+    }
 }
 }
 
@@ -19,6 +31,16 @@ constexpr std::string_view demoHeadphones = "demo-headphones";
 constexpr std::string_view demoSpeaker = "demo-speaker";
 constexpr auto headphonesName = "Demo Headphones";
 constexpr auto speakerName = "Demo Speaker";
+constexpr std::string_view demoAirPodsId = "demo-audio-1";
+
+void setDemoAirPodsReadings(BluetoothPairing::Device& device)
+{
+    using Battery = BluetoothPairing::BatteryReading;
+    device.batteryPercent = 65;
+    device.airPods = BluetoothPairing::AirPodsStatus{Battery{72, false}, Battery{65, false}, std::nullopt,
+                                                   BluetoothPairing::NoiseMode::Cancellation,
+                                                   BluetoothPairing::AirPodsInfo{"A3048", "7A305", "DEMO123456"}};
+}
 }
 
 #if defined(DECKDS_BLUEZ)
@@ -48,44 +70,93 @@ constexpr auto stereoSource = "0000110a-0000-1000-8000-00805f9b34fb";
 constexpr double batteryRefreshInterval = 60;
 
 constexpr std::array<guint8, 6> airPodsBatteryHeader{0x04, 0, 0x04, 0, 0x04, 0};
+constexpr std::array<guint8, 7> airPodsNoiseHeader{0x04, 0, 0x04, 0, 0x09, 0, 0x0d};
+constexpr std::array<guint8, 6> airPodsInfoHeader{0x04, 0, 0x04, 0, 0x1d, 0};
+using AirPodsStatus = BluetoothPairing::AirPodsStatus;
+using NoiseMode = BluetoothPairing::NoiseMode;
 
 bool startsWith(std::span<const guint8> packet, std::span<const guint8> prefix)
 {
     return packet.size() >= prefix.size() && std::ranges::equal(packet.first(prefix.size()), prefix);
 }
 
-std::optional<int> airPodsEarbudPercent(std::span<const guint8> packet)
+bool readBatteryPacket(std::span<const guint8> packet, AirPodsStatus& result)
 {
     constexpr size_t countOffset = airPodsBatteryHeader.size();
     constexpr size_t entriesOffset = countOffset + 1;
     constexpr size_t entrySize = 5;
     if (!startsWith(packet, airPodsBatteryHeader) || packet.size() < entriesOffset ||
         packet[countOffset] > (packet.size() - entriesOffset) / entrySize)
-        return std::nullopt;
+        return false;
 
-    std::optional<int> percent;
+    result.left.reset();
+    result.right.reset();
+    result.headset.reset();
     for (size_t i = 0; i < packet[countOffset]; ++i) {
         const auto entry = packet.subspan(entriesOffset + i * entrySize, entrySize);
         const auto component = entry[0];
         const auto status = entry[3];
-        if ((component == 1 || component == 2 || component == 4) && status >= 1 && status <= 3 && entry[2] <= 100)
-            percent = std::min(percent.value_or(100), static_cast<int>(entry[2]));
+        if (status < 1 || status > 3 || entry[2] > 100)
+            continue;
+        const BluetoothPairing::BatteryReading reading{entry[2], status == 1};
+        switch (component) {
+        case 1: result.headset = reading; break;
+        case 2: result.right = reading; break;
+        case 4: result.left = reading; break;
+        }
     }
-    return percent;
+    return true;
 }
 
-std::optional<int> readAirPodsBattery(GVariant* device, GCancellable* cancel)
+std::optional<BluetoothPairing::AirPodsInfo> readAirPodsInfo(std::span<const guint8> packet)
+{
+    constexpr auto fieldsOffset = airPodsInfoHeader.size() + 5;
+    if (packet.size() <= fieldsOffset || !startsWith(packet, airPodsInfoHeader))
+        return std::nullopt;
+
+    // Use the model, serial and firmware fields from the accessory metadata.
+    auto fields = packet.subspan(fieldsOffset);
+    std::array<std::string_view, 5> values;
+    for (auto& value : values) {
+        const auto end = std::ranges::find(fields, 0);
+        if (end == fields.end())
+            return std::nullopt;
+        const auto size = static_cast<size_t>(end - fields.begin());
+        if (size != 0 && size <= 248 && std::ranges::none_of(fields.first(size), [](guint8 byte) {
+                return byte < 32 || byte == 127;
+            }) && g_utf8_validate(reinterpret_cast<const char*>(fields.data()), static_cast<gssize>(size), nullptr))
+            value = std::string_view(reinterpret_cast<const char*>(fields.data()), size);
+        fields = fields.subspan(size + 1);
+    }
+    // Calvados documents the reported metadata for these firmware releases.
+    using FirmwareVersion = std::pair<std::string_view, std::string_view>;
+    constexpr FirmwareVersion firmwareVersions[]{
+        {"90.3431000025000000.6807", "9A348"},
+        {"91.3431046004000000.29", "9B47"},
+    };
+    const auto version = std::ranges::find(firmwareVersions, values[4], &FirmwareVersion::first);
+    const auto displayVersion = version != std::end(firmwareVersions) ? version->second : values[4];
+    return BluetoothPairing::AirPodsInfo{std::string(values[1]), std::string(displayVersion), std::string(values[3])};
+}
+
+bool hasAirPodsAccessory(GVariant* device)
 {
     constexpr std::string_view accessoryUuid = "74ec2172-0bad-4d01-8f77-997b2be0722a";
     const Variant uuids(g_variant_lookup_value(device, "UUIDs", G_VARIANT_TYPE_STRING_ARRAY), g_variant_unref);
-    const char* address = nullptr;
-    if (!uuids || !g_variant_lookup(device, "Address", "&s", &address) || g_cancellable_is_cancelled(cancel))
-        return std::nullopt;
+    if (!uuids)
+        return false;
     GVariantIter iter;
     g_variant_iter_init(&iter, uuids.get());
     const char* uuid = nullptr;
     while (g_variant_iter_next(&iter, "&s", &uuid) && uuid != accessoryUuid) {}
-    if (!uuid || uuid != accessoryUuid)
+    return uuid && uuid == accessoryUuid;
+}
+
+std::optional<AirPodsStatus> readAirPods(GVariant* device, GCancellable* cancel,
+                                      std::optional<NoiseMode> requested = std::nullopt)
+{
+    const char* address = nullptr;
+    if (!g_variant_lookup(device, "Address", "&s", &address) || g_cancellable_is_cancelled(cancel))
         return std::nullopt;
 
     // Linux's sockaddr_l2 layout for a BR/EDR socket.
@@ -118,7 +189,7 @@ std::optional<int> readAirPodsBattery(GVariant* device, GCancellable* cancel)
         ~CancelFdRelease() { g_cancellable_release_fd(cancel); }
     } cancelFdRelease{cancel};
     using Clock = std::chrono::steady_clock;
-    const auto deadline = Clock::now() + std::chrono::seconds(4);
+    auto deadline = Clock::now() + std::chrono::seconds(4);
     const auto wait = [&](gushort events) {
         for (;;) {
             const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
@@ -151,6 +222,8 @@ std::optional<int> readAirPodsBattery(GVariant* device, GCancellable* cancel)
     if (!sendPacket(hello))
         return std::nullopt;
     std::array<guint8, 2048> buffer{};
+    AirPodsStatus result;
+    bool hasBattery = false, commandSent = false;
     while (wait(G_IO_IN)) {
         const auto received = recv(fd, buffer.data(), buffer.size(), 0);
         if (received <= 0)
@@ -162,11 +235,33 @@ std::optional<int> readAirPodsBattery(GVariant* device, GCancellable* cancel)
         } else if (startsWith(packet, featuresAck)) {
             if (!sendPacket(subscribe))
                 break;
-        } else if (const auto charge = airPodsEarbudPercent(packet)) {
-            return charge;
+            if (requested && !commandSent) {
+                const std::array<guint8, 11> command{4, 0, 4, 0, 9, 0, 0x0d,
+                                                     static_cast<guint8>(*requested), 0, 0, 0};
+                if (!sendPacket(command))
+                    break;
+                commandSent = true;
+            }
+        } else if (packet.size() == 11 && startsWith(packet, airPodsNoiseHeader)) {
+            const auto mode = packet[airPodsNoiseHeader.size()];
+            if (mode >= static_cast<guint8>(NoiseMode::Off) && mode <= static_cast<guint8>(NoiseMode::Adaptive)) {
+                result.noise = static_cast<NoiseMode>(mode);
+                if (requested && commandSent && result.noise == requested)
+                    return result;
+            }
+        } else if (startsWith(packet, airPodsInfoHeader)) {
+            if (auto info = readAirPodsInfo(packet))
+                result.info = std::move(info);
+        } else if (readBatteryPacket(packet, result) && !hasBattery &&
+                   (result.left || result.right || result.headset)) {
+            hasBattery = true;
+            if (!requested)
+                deadline = std::min(deadline, Clock::now() + std::chrono::milliseconds(650));
         }
+        if (!requested && hasBattery && result.noise && result.info)
+            break;
     }
-    return std::nullopt;
+    return hasBattery || result.noise || result.info ? std::optional(std::move(result)) : std::nullopt;
 }
 
 Variant call(GDBusConnection* bus, const char* path, const char* interface, const char* method,
@@ -354,8 +449,20 @@ std::vector<BluetoothPairing::Device> audioDevices(GVariant* objects, const std:
                 guchar percent = 0;
                 if (battery && g_variant_lookup(battery.get(), "Percentage", "y", &percent) && percent <= 100)
                     audio.batteryPercent = percent;
-                else if (paired && batteryRead)
-                    audio.batteryPercent = readAirPodsBattery(device.get(), batteryRead);
+                if (paired && hasAirPodsAccessory(device.get())) {
+                    audio.airPods.emplace();
+                    if (batteryRead) {
+                        if (const auto readings = readAirPods(device.get(), batteryRead))
+                            audio.airPods = readings;
+                    }
+                    std::optional<int> lowest;
+                    for (const auto& reading : {audio.airPods->left, audio.airPods->right, audio.airPods->headset}) {
+                        if (reading)
+                            lowest = std::min(lowest.value_or(100), reading->percent);
+                    }
+                    if (lowest)
+                        audio.batteryPercent = lowest;
+                }
             }
         }
     }
@@ -384,11 +491,12 @@ bool disconnectAudioDevices(GDBusConnection* bus, GCancellable* cancel, std::str
 
 struct BluetoothPairing::Operation {
 #if defined(DECKDS_BLUEZ)
-    enum class Kind { ListPaired, Scan, Connect, Disconnect, Remove };
+    enum class Kind { ListPaired, Scan, Connect, Disconnect, Remove, Noise };
     struct Result {
         State state;
         bool paired = false;
         std::optional<std::vector<Device>> pairedDevices{};
+        std::optional<NoiseMode> noise{};
     };
     std::future<Result> result;
     std::mutex discoveryMutex;
@@ -401,11 +509,11 @@ struct BluetoothPairing::Operation {
         return std::exchange(discoveries, {});
     }
 
-    explicit Operation(Kind kind = Kind::Scan, Device target = {})
+    explicit Operation(Kind kind = Kind::Scan, Device target = {}, std::optional<NoiseMode> mode = std::nullopt)
     {
         std::promise<Result> reply;
         result = reply.get_future();
-        worker = std::jthread([this, kind, target = std::move(target), reply = std::move(reply)](std::stop_token stop) mutable {
+        worker = std::jthread([this, kind, target = std::move(target), mode, reply = std::move(reply)](std::stop_token stop) mutable {
             const Cancellable cancel(g_cancellable_new(), g_object_unref);
             const std::stop_callback onStop(stop, [&] { g_cancellable_cancel(cancel.get()); });
             std::unique_ptr<gchar, decltype(&g_free)> address(
@@ -417,8 +525,22 @@ struct BluetoothPairing::Operation {
             if (!bus) {
                 reply.set_value({kind == Kind::ListPaired ? State::Idle :
                                  kind == Kind::Connect ? State::Failed :
+                                 kind == Kind::Noise ? State::NoiseFailed :
                                  kind == Kind::Disconnect ? State::DisconnectFailed :
                                  kind == Kind::Remove ? State::UnpairFailed : State::Unavailable});
+                return;
+            }
+            if (kind == Kind::Noise) {
+                const auto response = call(bus.get(), target.id.c_str(), "org.freedesktop.DBus.Properties",
+                                           "GetAll", cancel.get(), 2500, g_variant_new("(s)", deviceInterface));
+                const Variant props(response ? g_variant_get_child_value(response.get(), 0) : nullptr, g_variant_unref);
+                gboolean active = false;
+                const auto readings = props && g_variant_lookup(props.get(), "Connected", "b", &active) &&
+                    active && hasAirPodsAccessory(props.get()) ? readAirPods(props.get(), cancel.get(), mode) : std::nullopt;
+                Result changed{readings && readings->noise == mode ? State::Idle : State::NoiseFailed};
+                if (readings)
+                    changed.noise = readings->noise;
+                reply.set_value(std::move(changed));
                 return;
             }
             if (kind == Kind::Remove) {
@@ -512,13 +634,16 @@ void BluetoothPairing::useDemoDevices()
 {
     demo = true;
     constexpr std::string_view names[]{
-        "Studio Headphones", "Living Room Speaker", "Pocket Earbuds", "Desk Speaker",
+        "AirPods Pro", "Bose QuietComfort", "Pocket Earbuds", "Desk Speaker",
         "Travel Headphones", "Kitchen Speaker", "Bedroom Speaker", "Workshop Radio",
         "Portable Speaker", "Wireless Over-Ear Headphones with Active Noise Cancellation",
     };
     found.clear();
     for (const auto name : names)
         found.push_back({"demo-audio-" + std::to_string(found.size() + 1), std::string(name), true});
+    found.front().connected = true;
+    setDemoAirPodsReadings(found.front());
+    connected = found.front();
 }
 
 void BluetoothPairing::refreshPaired()
@@ -583,6 +708,26 @@ void BluetoothPairing::unpair(int index)
 #endif
 }
 
+void BluetoothPairing::setNoiseMode(const Device& device, NoiseMode mode)
+{
+    if (busy() || !device.connected || !device.airPods || !device.airPods->noise || device.airPods->noise == mode)
+        return;
+    const auto selected = std::ranges::find(found, device.id, &Device::id);
+    if (selected == found.end())
+        return;
+    if (demo) {
+        selected->airPods->noise = mode;
+        return;
+    }
+#if defined(DECKDS_BLUEZ)
+    const auto target = *selected;
+    cancel();
+    pending = target;
+    status = State::SettingNoise;
+    operation = std::make_unique<Operation>(Operation::Kind::Noise, pending, mode);
+#endif
+}
+
 void BluetoothPairing::disconnectAudio()
 {
     if (!supported() || busy())
@@ -601,7 +746,7 @@ void BluetoothPairing::disconnectAudio()
 
 void BluetoothPairing::cancel()
 {
-    if (status == State::Unpairing || status == State::Disconnecting)
+    if (status == State::Unpairing || status == State::Disconnecting || status == State::SettingNoise)
         return;
     operation.reset();
     readingBatteries = false;
@@ -658,14 +803,30 @@ void BluetoothPairing::update(double dt)
             if (result.pairedDevices) {
                 for (auto& device : found) {
                     const auto snapshot = std::ranges::find(*result.pairedDevices, device.id, &Device::id);
-                    device.batteryPercent = snapshot != result.pairedDevices->end()
-                        ? snapshot->batteryPercent : std::nullopt;
+                    if (snapshot != result.pairedDevices->end()) {
+                        keepAccessoryDetails(device, *snapshot);
+                        device.batteryPercent = snapshot->batteryPercent;
+                        device.airPods = snapshot->airPods;
+                    } else {
+                        device.batteryPercent.reset();
+                        device.airPods.reset();
+                    }
                 }
             }
             return;
         }
         status = result.state;
+        if (result.noise) {
+            const auto target = std::ranges::find(found, pending.id, &Device::id);
+            if (target != found.end() && target->connected && target->airPods)
+                target->airPods->noise = result.noise;
+        }
         if (result.pairedDevices) {
+            for (auto& device : *result.pairedDevices) {
+                const auto previous = std::ranges::find(found, device.id, &Device::id);
+                if (previous != found.end())
+                    keepAccessoryDetails(*previous, device);
+            }
             found = std::move(*result.pairedDevices);
             const auto active = std::ranges::find_if(found, [&](const Device& device) {
                 return device.connected && device.id == connected.id;
@@ -683,11 +844,15 @@ void BluetoothPairing::update(double dt)
     if (status == State::Connected) {
         for (auto& device : found) {
             device.connected = device.id == pending.id;
-            if (!device.connected)
+            if (!device.connected) {
                 device.batteryPercent.reset();
+                device.airPods.reset();
+            }
         }
         pending.paired = true;
         pending.connected = true;
+        if (demo && pending.id == demoAirPodsId)
+            setDemoAirPodsReadings(pending);
         mergeDevice(found, pending);
         connected = pending;
         batteryRefreshTime = 0;
@@ -695,6 +860,7 @@ void BluetoothPairing::update(double dt)
         for (auto& device : found) {
             device.connected = false;
             device.batteryPercent.reset();
+            device.airPods.reset();
         }
         connected = {};
         status = State::Idle;

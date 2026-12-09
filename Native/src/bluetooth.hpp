@@ -10,12 +10,26 @@ class BluetoothPairing {
 public:
     enum class State {
         Idle, Searching, Ready, Pairing, Connected, Disconnecting, Disconnected, Unpairing, Removed,
-        Failed, DisconnectFailed, UnpairFailed, Unavailable
+        Failed, DisconnectFailed, UnpairFailed, Unavailable, SettingNoise, NoiseFailed
+    };
+    enum class NoiseMode { Off = 1, Cancellation, Transparency, Adaptive };
+    struct BatteryReading {
+        int percent;
+        bool charging;
+    };
+    struct AirPodsInfo {
+        std::string modelNumber, version, serialNumber;
+    };
+    struct AirPodsStatus {
+        std::optional<BatteryReading> left, right, headset;
+        std::optional<NoiseMode> noise;
+        std::optional<AirPodsInfo> info{};
     };
     struct Device {
         std::string id, name;
         bool paired = false, connected = false;
         std::optional<int> batteryPercent{};
+        std::optional<AirPodsStatus> airPods{};
     };
 
     BluetoothPairing();
@@ -26,6 +40,7 @@ public:
     void pair(int index);
     void disconnectAudio();
     void unpair(int index);
+    void setNoiseMode(const Device& device, NoiseMode mode);
     void cancel();
     void update(double dt);
     void restoreDemoDevice(std::string_view id, bool active);
@@ -36,7 +51,8 @@ public:
     bool simulated() const { return demo; }
     bool supported() const;
     bool refreshingPaired() const { return status == State::Idle && operation && !readingBatteries; }
-    bool busy() const { return status == State::Pairing || status == State::Disconnecting || status == State::Unpairing; }
+    bool busy() const { return status == State::Pairing || status == State::Disconnecting ||
+                               status == State::Unpairing || status == State::SettingNoise; }
     const std::vector<Device>& devices() const { return found; }
     State stateFor(const Device& device) const { return device.id == pending.id ? status : State::Idle; }
     bool isConnected(const Device& device) const { return device.id == connected.id; }

@@ -108,7 +108,7 @@ private:
         None, Tab, TabStep, Settings, Context, Scrub, Previous, Play, Next, Star, Volume, Mute, Output,
         Stage, Shuffle, Repeat, Album, ClearSearch, Search, Grid, Order, NewPlaylist, CreatePlaylist,
         ListPlay, ListShuffle, Row, RowMenu, Back, Rail, SettingsRail, SheetRail, Option, Key,
-        DetailQueue, Brightness, BluetoothUnpair
+        DetailQueue, Brightness, PanelTab, BluetoothUnpair, NoiseMode
     };
     enum class Sheet { None, Settings, Track, Info, Order, Output, Playlist, MissingFiles, LibrarySync };
     std::vector<SyncLibrary> syncLibraries;
@@ -328,6 +328,7 @@ private:
     void keypadUi(Draw& d);
     void overlay(Draw& d);
     void settingsUi(Draw& d);
+    void settingsTabBar(Draw& d);
     Rect sheetHeader(Draw& d, Rect card, float radius);
     void sheetControl(Draw& d, Rect box, Action action, int data, bool focus, bool active = false);
     void sheetOption(Draw& d, Rect box, const Option& item, int index, bool focus, bool showValue = true);
@@ -335,6 +336,8 @@ private:
     OutputVolume::Route audioRoute() const;
     bool usesBluetoothOutput(const BluetoothPairing::Device& device) const;
     int audioOutputRows() const;
+    const BluetoothPairing::Device* audioSettingsDevice() const;
+    float audioContentHeight() const;
     const BluetoothPairing::Device* audioDevice(int row) const;
     void revealAudioOutputRow();
     void drawScrollbar(Draw& d, Rect rail, float pos, float limit, Action act,

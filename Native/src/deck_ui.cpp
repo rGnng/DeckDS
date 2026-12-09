@@ -89,13 +89,19 @@ constexpr float settingsGroupGap = 14.f;
 constexpr float brightnessTrackLeft = settingsLeft + settingsLabelWidth + 40.f;
 constexpr float brightnessTrackWidth = settingsWidth - settingsLabelWidth - 80.f;
 constexpr float sheetOptionPitch = 92.f;
-constexpr float audioOutputListHeight = 5 * sheetOptionPitch;
+constexpr float audioHeadingHeight = 58.f;
+constexpr float audioActionWidth = 168.f;
+constexpr float unpairActionWidth = 188.f;
+constexpr float audioAboutHeight = settingsRowHeight;
 constexpr float trailingGlyphPadding = 12.f;
 constexpr float trailingGlyphGap = 4.f;
 constexpr float buttonPressShrink = .06f;
 constexpr float stickDeadZone = .25f;
 constexpr int firstBluetoothRow = 1;
 constexpr int audioHeaderSelection = -1;
+using NoiseMode = BluetoothPairing::NoiseMode;
+constexpr std::array noiseModes{NoiseMode::Off, NoiseMode::Transparency, NoiseMode::Cancellation};
+constexpr std::array noiseLabels{"Off", "Transparency", "Noise Cancelling"};
 constexpr int quickScanOption = 70, fullScanOption = 71, librarySyncOption = 72, reviewMissingOption = 73;
 constexpr float syncPickerRowHeight = 78.f;
 constexpr int firstWifiOption = 40;
@@ -484,6 +490,9 @@ void DeckUi::update(double dt)
     const float playheadStep = step / playheadFadeSeconds;
     deckPlayheadOpacity = std::clamp(deckPlayheadOpacity + (showPlayhead ? playheadStep : -playheadStep), 0.f, 1.f);
     const auto deviceCount = bluetooth.devices().size();
+    const auto* selectedDevice = sheet == Sheet::Output ? audioDevice(sheetSelection) : nullptr;
+    const std::string selectedId = selectedDevice ? selectedDevice->id : std::string{};
+    const bool selectedNoise = sheet == Sheet::Output && sheetSelection == audioOutputRows();
     bluetooth.update(dt);
     if (refreshBluetooth && !bluetooth.busy() &&
         bluetooth.state() != BluetoothPairing::State::Searching)
@@ -501,8 +510,29 @@ void DeckUi::update(double dt)
             heldKeys.erase(entry.first);
             return true;
         });
-        sheetSelection = std::min(sheetSelection, audioOutputRows() - 1);
-        if (keypad)
+    }
+    if (sheet == Sheet::Output) {
+        bool selectionChanged = selectedNoise && sheetSelection != audioOutputRows();
+        if (selectedNoise)
+            sheetSelection = audioOutputRows();
+        if (!selectedId.empty()) {
+            const auto& devices = bluetooth.devices();
+            const auto device = std::ranges::find(devices, selectedId, &BluetoothPairing::Device::id);
+            if (device != devices.end()) {
+                const auto row = firstBluetoothRow + static_cast<int>(device - devices.begin());
+                selectionChanged = row != sheetSelection;
+                sheetSelection = row;
+            } else {
+                sheetSelection = std::min(sheetSelection, audioOutputRows() - 1);
+                selectionChanged = true;
+            }
+        }
+        const auto* accessory = audioSettingsDevice();
+        if (sheetSelection == audioOutputRows() && (!accessory || !accessory->airPods->noise)) {
+            --sheetSelection;
+            selectionChanged = true;
+        }
+        if (selectionChanged && keypad)
             revealAudioOutputRow();
     }
     if (!displaysOff())
@@ -749,9 +779,14 @@ void DeckUi::lower(Draw& d)
         return;
     }
     d.clear(d.p().bg);
-    tabs(d);
+    if (sheet == Sheet::Settings || sheet == Sheet::Output)
+        settingsTabBar(d);
+    else
+        tabs(d);
     if (sheet == Sheet::Settings) {
         settingsUi(d);
+    } else if (sheet == Sheet::Output) {
+        audioOutputUi(d);
     } else if (tab == Tab::Deck) {
         transport(d);
     } else if (tabContent == TabContent::ShowTabs) {
@@ -763,7 +798,7 @@ void DeckUi::lower(Draw& d)
         if (keyboardHeight > 1 && sheet == Sheet::None)
             keypadUi(d);
     }
-    if (sheet != Sheet::None && sheet != Sheet::Settings)
+    if (sheet != Sheet::None && sheet != Sheet::Settings && sheet != Sheet::Output)
         overlay(d);
     if (!screenBacklight.available())
         d.rect(fullPanel, alpha(color(0x000000), 1 - backlight()));
@@ -1026,14 +1061,19 @@ void DeckUi::transport(Draw& d)
         const float x = r.x + (r.w - contentWidth) / 2;
         d.icon(glyph, {x, r.y + (r.h - size) / 2, size, size}, mix(p.text, p.accent, amount), 32);
         const Rect keycapBox{x + size + gap, r.y + (r.h - keycapHeight) / 2, keycapWidth, keycapHeight};
-        d.icon(keycap, keycapBox, p.dim, 0);
+        if (keycap == "LB1") {
+            d.strokeRound(inset(keycapBox, 1), 6, p.dim, 2);
+            d.label(keycap, keycapBox, Size::Caption, p.dim, Face::Mono, Align::Center, true);
+        } else {
+            d.icon(keycap, keycapBox, p.dim, 0);
+        }
     };
     const float headerHeight = deckWave.y - cardInterior.y;
     const float shortcutWidth = (cardInterior.x + cardInterior.w - shortcutStart) / 2;
     const Rect contextZone{shortcutStart, cardInterior.y, shortcutWidth, headerHeight};
     const Rect settingsZone{shortcutStart + shortcutWidth, cardInterior.y, shortcutWidth, headerHeight};
     shortcutButton(contextZone, Action::Context, player.current, "more", "keycap-y", 26);
-    shortcutButton(settingsZone, Action::Settings, 0, "settings", "keycap-sel", 46);
+    shortcutButton(settingsZone, Action::Settings, 0, "settings", "LB1", 46);
     d.rect({contextZone.x - 1, contextZone.y, 2, contextZone.h}, p.border);
     d.rect({settingsZone.x - 1, settingsZone.y, 2, settingsZone.h}, p.border);
 
@@ -2135,12 +2175,37 @@ const BluetoothPairing::Device* DeckUi::audioDevice(int row) const
     return index >= 0 && index < static_cast<int>(devices.size()) ? &devices[index] : nullptr;
 }
 
+const BluetoothPairing::Device* DeckUi::audioSettingsDevice() const
+{
+    const auto& devices = bluetooth.devices();
+    const auto found = std::ranges::find_if(devices, [&](const auto& device) {
+        return device.airPods && usesBluetoothOutput(device);
+    });
+    return found != devices.end() ? &*found : nullptr;
+}
+
+float DeckUi::audioContentHeight() const
+{
+    const float outputs = audioHeadingHeight + audioOutputRows() * settingsRowHeight;
+    const auto* device = audioSettingsDevice();
+    return device ? outputs + settingsGroupGap + settingsHeadingHeight +
+                    (device->airPods->noise ? 2 : 1) * settingsRowHeight + audioAboutHeight : outputs;
+}
+
 void DeckUi::revealAudioOutputRow()
 {
-    const float top = std::max(0, sheetSelection) * sheetOptionPitch;
-    const float bottom = top + sheetOptionPitch;
-    const float limit = std::max(0.f, audioOutputRows() * sheetOptionPitch - audioOutputListHeight);
-    sheetListScroll = std::clamp(sheetListScroll, std::max(0.f, bottom - audioOutputListHeight),
+    const int count = audioOutputRows();
+    const auto* device = audioSettingsDevice();
+    const bool noise = device && device->airPods->noise;
+    sheetSelection = std::clamp(sheetSelection, audioHeaderSelection, count - (noise ? 0 : 1));
+    const bool header = sheetSelection == audioHeaderSelection;
+    const float content = audioContentHeight();
+    const float limit = std::max(0.f, content + 8.f - settingsBox.h);
+    const float top = header ? 0.f : sheetSelection == count ? content - audioAboutHeight - 2.f * settingsRowHeight
+                              : audioHeadingHeight + sheetSelection * settingsRowHeight;
+    const float bottom = sheetSelection == count || (sheetSelection == count - 1 && !noise) ? content
+                         : top + (header ? audioHeadingHeight : settingsRowHeight);
+    sheetListScroll = std::clamp(sheetListScroll, std::max(0.f, bottom + 8.f - settingsBox.h),
                                 std::min(top, limit));
 }
 
@@ -2213,168 +2278,239 @@ void DeckUi::audioOutputUi(Draw& d)
     using Route = OutputVolume::Route;
     const auto& p = d.p();
     const auto state = bluetooth.state();
-    const bool scanning = state == State::Searching;
-    const bool busy = bluetooth.busy();
     const auto route = audioRoute();
-    const auto scanLabel = scanning ? "Scan…"
-                       : state == State::Unavailable ? "Scan failed"
-                       : "Scan";
-
-    const int count = audioOutputRows();
-    const float contentHeight = count * sheetOptionPitch;
-    const float visibleHeight = std::min(contentHeight, audioOutputListHeight);
-    const auto card = centeredSheet(116.f + visibleHeight);
-    const float listTop = card.y + 106.f;
-    constexpr int unpairHintSize = 26;
-    const auto unpairLabel = "Unpair";
-    const auto unpairConfirm = "Unpair?";
-    const float longestUnpairLabel = std::max(d.textWidth(unpairLabel, Size::Sub, Face::Display, true),
-                                              d.textWidth(unpairConfirm, Size::Sub, Face::Display, true));
-    const float unpairMargin = trailingGlyphPadding + unpairHintSize + trailingGlyphGap;
-    const float actionWidth = std::max(170.f, even(longestUnpairLabel + 2 * unpairMargin + 2.f));
-    const float radius = d.vfd() ? 2.f : 22.f;
-    d.frame(card, radius, p.card, p.border);
-    const auto header = sheetHeader(d, card, radius);
-    constexpr float scanWidth = 244.f;
-    const Rect scan{header.x + header.w - scanWidth, header.y, scanWidth, header.h};
-    d.label("Audio Output", {88, header.y, scan.x - 24 - 88, header.h},
-            Size::Title, p.text, Face::Display, Align::Left, true);
-    hit(scan, Action::Option, audioHeaderSelection);
-    const bool focused = keypad && sheetSelection == audioHeaderSelection;
-    const bool down = (pressed && pressed->action == Action::Option && pressed->data == audioHeaderSelection &&
-                       !dragging) || isUiHeld(Action::Option, audioHeaderSelection);
-    const float amount = down ? 1.f : activePressAmount(Action::Option, audioHeaderSelection, scan);
-    d.rect(scan, mix(p.card, p.raised, std::max(amount, focused ? .5f : 0.f)));
-    d.rect({scan.x, scan.y, 2, scan.h}, p.border);
+    const bool busy = bluetooth.busy();
+    const bool scanning = state == State::Searching;
+    const auto scanLabel = scanning ? "Scanning…" : state == State::Unavailable ? "Scan failed" : "Scan";
+    const float radius = d.vfd() ? 2.f : 16.f;
+    constexpr float edge = 2.f;
     constexpr float iconSize = 32.f;
-    constexpr float iconGap = 8.f;
-    const float labelW = std::min(d.textWidth(scanLabel, Size::Body, Face::Display, true),
-                                  scan.w - iconSize - iconGap - 24);
-    const float iconX = scan.x + even((scan.w - iconSize - iconGap - labelW) / 2);
-    const auto scanInk = scanning || busy ? p.muted : mix(p.text, p.accent, focused ? 1.f : amount);
-    d.icon("search", {iconX, scan.y + (scan.h - iconSize) / 2, iconSize, iconSize}, scanInk);
-    d.label(scanLabel, {iconX + iconSize + iconGap, scan.y, labelW, scan.h},
-            Size::Body, scanInk, Face::Display, Align::Left, true, true);
-
-    sheetListLimit = contentHeight - visibleHeight;
+    constexpr float hintSize = 26.f, hintMargin = 12.f;
+    const int count = audioOutputRows();
+    const float listHeight = audioHeadingHeight + count * settingsRowHeight;
+    sheetListBox = settingsBox;
+    sheetListLimit = std::max(0.f, audioContentHeight() + 8.f - settingsBox.h);
     sheetListScroll = std::clamp(sheetListScroll, 0.f, sheetListLimit);
-    constexpr float listRight = 932.f;
-    const Rect rail{listRight - railBox.w, listTop, railBox.w, visibleHeight};
-    const float rowRight = sheetListLimit > 0 ? rail.x - 12.f : listRight;
-    const float rowRadius = d.vfd() ? 2.f : 16.f;
-    sheetListBox = {86, listTop, rowRight + 6.f - 86.f, visibleHeight};
-    d.clip(sheetListBox);
-    hitClip = sheetListBox;
+    const Rect outputs{settingsLeft, settingsBox.y + 4.f - even(sheetListScroll), settingsWidth, listHeight};
+
+    const auto divide = [&](Rect group, Rect zone) {
+        fillCardZone(d, {zone.x - 1, zone.y, 2, zone.h}, inset(group, edge), radius - edge, p.border);
+    };
+    const auto separate = [&](Rect group, float y) {
+        d.rect({group.x + edge, y - 1, group.w - 2 * edge, 2}, p.border);
+    };
+    const auto pressZone = [&](Rect group, Rect zone, Action action, int data) {
+        const bool down = (pressed && pressed->action == action && pressed->data == data && !dragging) ||
+                          isUiHeld(action, data);
+        shadePressedZone(d, zone, inset(group, edge), radius - edge,
+                         down ? 1.f : activePressAmount(action, data, zone));
+    };
+
+    d.clip(settingsBox);
+    hitClip = settingsBox;
+    d.frame(outputs, radius, p.card, p.border);
+    const Rect scan{outputs.x + outputs.w - audioActionWidth, outputs.y, audioActionWidth, audioHeadingHeight};
+    if (!busy && !scanning) {
+        hit(scan, Action::Option, audioHeaderSelection);
+        pressZone(outputs, scan, Action::Option, audioHeaderSelection);
+    }
+    d.label("Audio Output", {outputs.x + 20, outputs.y, scan.x - outputs.x - 40, scan.h},
+            Size::Sub, p.dim, Face::Display, Align::Left, true);
+    divide(outputs, scan);
+    d.label(scanLabel, scan, Size::Sub, scanning || busy ? p.dim : p.text, Face::Display, Align::Center, true);
+    std::optional<Rect> focused;
+    if (keypad && sheetSelection == audioHeaderSelection)
+        focused = scan;
+
     for (int row = 0; row < count; ++row) {
-        const float y = listTop + 4.f + row * sheetOptionPitch - even(sheetListScroll);
-        if (y + 82.f <= listTop || y >= listTop + visibleHeight)
+        const Rect box{outputs.x, outputs.y + audioHeadingHeight + row * settingsRowHeight, outputs.w, settingsRowHeight};
+        if (box.y + box.h <= settingsBox.y || box.y >= settingsBox.y + settingsBox.h)
             continue;
+        separate(outputs, box.y);
         const auto* device = audioDevice(row);
         const auto deviceState = device ? bluetooth.stateFor(*device) : State::Idle;
         const bool paired = device && device->paired;
         const bool active = player.outputReady() &&
                             (device ? usesBluetoothOutput(*device) : route != Route::Bluetooth);
         const bool selected = sheetSelection == row;
-        const bool focus = keypad && selected;
-        const bool armed = device && device->id == armedBluetoothDevice;
-        const bool down = (pressed && pressed->action == Action::Option && pressed->data == row && !dragging)
-                          || isUiHeld(Action::Option, row);
-        const Rect box{92, y, rowRight - 92.f, 78};
-        const Rect action{rowRight - actionWidth, y, actionWidth, box.h};
-        const Rect primary{box.x, y, paired ? action.x - box.x : box.w, box.h};
-        const float edge = focus ? 4.f : 2.f;
-        const auto interior = inset(box, edge);
-        const float innerRadius = std::max(0.f, rowRadius - edge);
-        if (focus)
-            d.strokeRound(inset(box, -4), rowRadius + 4, p.soft, 4);
-        d.frame(box, rowRadius, p.card, focus || down ? p.accent : p.border, edge);
-        const float press = down ? 1.f : activePressAmount(Action::Option, row, primary);
-        shadePressedZone(d, primary, interior, innerRadius, press);
-        const auto divider = [&](float x) {
-            d.rect({x, interior.y, 2, interior.h}, p.border);
-        };
-        const float cy = y + box.h / 2;
-        const auto label = device ? std::string_view(device->name) : "Built-in";
-        const float leadingRight = box.x + box.h;
-        divider(leadingRight);
-        const Rect icon{box.x + (box.h - iconSize) / 2, cy - iconSize / 2, iconSize, iconSize};
+        const Rect action{box.x + box.w - unpairActionWidth, box.y, unpairActionWidth, box.h};
+        const Rect primary{box.x, box.y, box.w - (device ? action.w : 0.f), box.h};
+        if (!busy) {
+            hit(primary, Action::Option, row);
+            pressZone(outputs, primary, Action::Option, row);
+        }
+        if (keypad && selected)
+            focused = box;
+
+        const float cy = box.y + box.h / 2;
+        const Rect icon{box.x + 24, cy - iconSize / 2, iconSize, iconSize};
         const auto iconInk = active ? p.accent : p.dim;
         if (device)
             d.bluetoothIcon(icon, iconInk, device->batteryPercent);
         else
             d.icon(route == Route::Headphone ? "headphones" : "speaker", icon, iconInk);
-        if (active || !device || paired) {
-            const float markerX = leadingRight - 14;
-            const float markerY = y + box.h - 16;
-            d.circle(markerX, markerY, 5, active ? p.accent : p.muted);
-            if (!active)
-                d.circle(markerX, markerY, 3, mix(p.card, p.raised, press));
-        }
-        const auto failure = deviceState == State::Failed ? "Connection failed"
-                           : deviceState == State::UnpairFailed ? "Unpair failed"
-                           : std::string_view{};
-        const float failureWidth = failure.empty() ? 0.f : even(d.textWidth(failure, Size::Sub, Face::Display)) + 16.f;
-        const float labelRight = device ? action.x - failureWidth - 16.f : rowRight - 26.f;
-        const float labelX = leadingRight + 18.f;
+        if (active)
+            d.circle(icon.x + icon.w / 2, icon.y + icon.h + 8.f, 4, p.accent);
+
+        const std::string_view status = device
+            ? deviceState == State::Failed ? "Connection failed"
+            : deviceState == State::UnpairFailed ? "Unpair failed"
+            : ""
+            : state == State::Disconnecting ? "Switching…"
+            : state == State::DisconnectFailed ? "Switch failed"
+            : route == Route::Headphone ? "Headphone" : route == Route::Speaker ? "Speaker" : "";
+        const float right = primary.x + primary.w - 24;
+        const float statusWidth = d.textWidth(status, Size::Sub, Face::Display);
+        if (!status.empty())
+            d.label(status, {right - statusWidth - 4, box.y, statusWidth + 4, box.h}, Size::Sub,
+                    active ? p.accent : p.dim, Face::Display, Align::Right);
+        const std::string_view name = device ? std::string_view(device->name) : "Built-in";
         const auto codec = device && active ? outputVolume.bluetoothCodec(device->id) : std::string_view{};
-        const std::string suffix = codec.empty() ? std::string{} : "(" + std::string(codec) + ")";
-        const float suffixWidth = suffix.empty() ? 0.f : even(d.textWidth(suffix, Size::Sub, Face::Display) + 4);
-        const float labelWidth = std::max(0.f, labelRight - labelX - (suffixWidth > 0 ? suffixWidth + 8.f : 0.f));
-        d.label(label, {labelX, y, labelWidth, box.h}, Size::Body,
+        const float codecW = codec.empty() ? 0.f : d.textWidth(codec, Size::Sub, Face::Mono) + 4;
+        const float nameX = box.x + 82;
+        const float nameW = std::max(0.f, right - nameX - statusWidth - 30 - (codecW > 0 ? codecW + 14 : 0.f));
+        d.label(name, {nameX, box.y, nameW, box.h}, Size::Body,
                 p.text, Face::Display, Align::Left, true, true);
-        if (suffixWidth > 0) {
-            const float textWidth = std::min(labelWidth, d.textWidth(label, Size::Body, Face::Display, true));
-            d.label(suffix, {labelX + textWidth + 8.f, y, suffixWidth, box.h}, Size::Sub, p.dim);
+        if (codecW > 0.f) {
+            const float x = nameX + std::min(nameW, d.textWidth(name, Size::Body, Face::Display, true)) + 14;
+            d.label(codec, {x, box.y, codecW, box.h}, Size::Sub, p.dim, Face::Mono);
         }
-        if (!failure.empty())
-            d.label(failure, {action.x - failureWidth, y, failureWidth - 8.f, box.h},
-                    Size::Sub, p.dim, Face::Display, Align::Right);
-        if (!device) {
-            const auto detail = state == State::Disconnecting ? "Switching…"
-                              : state == State::DisconnectFailed ? "Switch failed"
-                              : route == Route::Headphone ? "Headphone"
-                              : route == Route::Speaker ? "Speaker" : "";
-            d.label(detail, {action.x - 16, y, action.w, box.h},
-                    Size::Sub, p.dim, Face::Display, Align::Right);
-        }
-        if (!busy)
-            hit(primary, Action::Option, row);
         if (!device)
             continue;
 
+        divide(outputs, action);
         if (deviceState == State::Pairing || deviceState == State::Unpairing) {
-            const auto progress = deviceState == State::Pairing ? "Connecting…"
-                                                               : "Unpairing…";
-            d.label(progress, action, Size::Sub, p.dim, Face::Display, Align::Center, true);
+            d.label(deviceState == State::Pairing ? "Connecting…" : "Unpairing…", action, Size::Sub, p.dim,
+                    Face::Display, Align::Center, true);
         } else if (paired) {
+            const bool armed = device->id == armedBluetoothDevice;
             if (!busy)
                 hit(action, Action::BluetoothUnpair, row);
-            const bool unpairDown = (pressed && pressed->action == Action::BluetoothUnpair &&
-                                     pressed->data == row && !dragging) || isUiHeld(Action::BluetoothUnpair, row);
-            const float unpairPress = unpairDown ? 1.f : activePressAmount(Action::BluetoothUnpair, row, action);
             if (armed)
-                fillCardZone(d, action, interior, innerRadius, mix(p.danger, p.bg, .12f * unpairPress));
-            else
-                shadePressedZone(d, action, interior, innerRadius, unpairPress);
-            const auto ink = armed ? p.accentInk : busy ? p.muted : mix(p.dim, p.accent, unpairPress);
-            d.label(armed ? unpairConfirm : unpairLabel,
-                    {action.x + unpairMargin, y, action.w - 2 * unpairMargin, box.h},
-                    Size::Sub, ink, Face::Display, Align::Center, true);
+                fillCardZone(d, action, inset(outputs, edge), radius - edge, p.danger);
+            else if (!busy)
+                pressZone(outputs, action, Action::BluetoothUnpair, row);
+            const auto ink = armed ? p.accentInk : busy ? p.dim : p.text;
+            const float hintX = action.x + action.w - hintSize - hintMargin;
+            d.label(armed ? "Unpair?" : "Unpair", action, Size::Sub, ink, Face::Display, Align::Center, true);
             if (selected)
-                d.icon("keycap-y", {rowRight - trailingGlyphPadding - unpairHintSize, cy - unpairHintSize / 2.f,
-                                    unpairHintSize, unpairHintSize}, ink, 0);
+                d.icon("keycap-y", {hintX, cy - hintSize / 2, hintSize, hintSize}, ink, 0);
         } else {
-            d.label("Pair", action, Size::Sub, busy ? p.muted : p.text, Face::Display, Align::Center, true);
+            if (!busy)
+                hit(action, Action::Option, row);
+            d.label("Pair", action, Size::Sub, busy ? p.dim : p.text, Face::Display, Align::Center, true);
         }
-        divider(action.x);
     }
-    hitClip.reset();
+
+    if (const auto* device = audioSettingsDevice()) {
+        const auto& details = *device->airPods;
+        const Rect group{outputs.x, outputs.y + outputs.h + settingsGroupGap, outputs.w,
+                         settingsHeadingHeight + (details.noise ? 2 : 1) * settingsRowHeight + audioAboutHeight};
+        d.frame(group, radius, p.card, p.border);
+        const auto noiseState = bluetooth.stateFor(*device);
+        const std::string_view detail = noiseState == State::SettingNoise ? "Changing…"
+            : noiseState == State::NoiseFailed ? "Could not change noise control"
+            : details.noise == NoiseMode::Adaptive ? "Adaptive" : "";
+        d.label(device->name, {group.x + 20, group.y, group.w - (detail.empty() ? 40 : 410), settingsHeadingHeight},
+                Size::Sub, p.dim, Face::Display, Align::Left, true, true);
+        if (!detail.empty())
+            d.label(detail, {group.x + group.w - 390, group.y, 370, settingsHeadingHeight},
+                    Size::Sub, p.dim, Face::Display, Align::Right);
+        const float rowsY = group.y + settingsHeadingHeight;
+        const Rect battery{group.x, rowsY + (details.noise ? settingsRowHeight : 0), group.w, settingsRowHeight};
+        separate(group, battery.y);
+        d.label("Battery", {battery.x + 20, battery.y, settingsLabelWidth - 34, battery.h},
+                Size::Body, p.text, Face::Display, Align::Left, true);
+        const auto valueCell = [&](Rect row, int index, int cells) {
+            const float width = row.w - settingsLabelWidth;
+            const float left = row.x + settingsLabelWidth + even(width * index / cells);
+            const float right = row.x + settingsLabelWidth + even(width * (index + 1) / cells);
+            return Rect{left, row.y, right - left, row.h};
+        };
+        const auto drawBattery = [&](Rect cell, std::string_view ear,
+                                     const std::optional<BluetoothPairing::BatteryReading>& info) {
+            divide(group, cell);
+            const auto level = info ? std::to_string(info->percent) + "%" : "—";
+            constexpr float gap = 12.f;
+            const float labelW = ear.empty() ? 0.f : d.textWidth(ear, Size::Sub, Face::Display, true) + gap;
+            const float levelW = d.textWidth("100%", Size::Sub, Face::Mono, true) + 4;
+            const float x = cell.x + even((cell.w - iconSize - gap - labelW - levelW) / 2.f);
+            const float y = cell.y + (cell.h - iconSize) / 2;
+            d.icon(info && info->charging ? "battery-charging" : "battery", {x, y, iconSize, iconSize}, p.dim, 0);
+            if (info && !info->charging)
+                d.rect({x + 4, y + 12, 20.f * info->percent / 100.f, 8}, p.dim);
+            if (!ear.empty())
+                d.label(ear, {x + iconSize + gap, cell.y, labelW, cell.h},
+                        Size::Sub, p.text, Face::Display, Align::Left, true);
+            d.label(level, {x + iconSize + gap + labelW, cell.y, levelW, cell.h},
+                    Size::Sub, p.dim, Face::Mono, Align::Left, true);
+        };
+        if (details.headset) {
+            drawBattery(valueCell(battery, 0, 1), {}, details.headset);
+        } else {
+            drawBattery(valueCell(battery, 0, 2), "Left", details.left);
+            drawBattery(valueCell(battery, 1, 2), "Right", details.right);
+        }
+
+        if (details.noise) {
+            const Rect noise{group.x, rowsY, group.w, settingsRowHeight};
+            separate(group, noise.y);
+            d.label("Noise Control", {noise.x + 20, noise.y, settingsLabelWidth - 32, noise.h},
+                    Size::Body, p.text, Face::Display, Align::Left, true);
+            for (int i = 0; i < static_cast<int>(noiseModes.size()); ++i) {
+                const auto cell = valueCell(noise, i, noiseModes.size());
+                if (!busy) {
+                    hit(cell, Action::NoiseMode, i);
+                    pressZone(group, cell, Action::NoiseMode, i);
+                }
+                divide(group, cell);
+                const bool active = details.noise == noiseModes[i];
+                d.label(noiseLabels[i], inset(cell, 6), Size::Sub, active ? p.accent : p.text,
+                        Face::Display, Align::Center, true);
+                if (active) {
+                    d.circle(cell.x + even(cell.w / 2), cell.y + cell.h - 14, 3, p.accent);
+                    if (keypad && sheetSelection == count)
+                        focused = cell;
+                }
+            }
+            if (keypad && sheetSelection == count && !focused)
+                focused = noise;
+        }
+
+        const Rect about{group.x, battery.y + battery.h, group.w, audioAboutHeight};
+        separate(group, about.y);
+        d.label("About", {about.x + 20, about.y, settingsLabelWidth - 34, about.h},
+                Size::Body, p.text, Face::Display, Align::Left, true);
+        const float left = about.x + settingsLabelWidth;
+        const Rect fields{left, about.y, about.w - settingsLabelWidth, about.h};
+        divide(group, fields);
+        std::string values;
+        const auto append = [&](std::string_view value, std::string_view prefix = {}) {
+            if (value.empty())
+                return;
+            if (!values.empty())
+                values += ", ";
+            values += prefix;
+            values += value;
+        };
+        if (details.info) {
+            append(details.info->modelNumber);
+            append(details.info->version, "Version ");
+            append(details.info->serialNumber);
+        }
+        d.label(values.empty() ? "—" : values, {fields.x + 18, fields.y, fields.w - 36, fields.h},
+                Size::Sub, p.text, Face::Display, Align::Left, false, true);
+    }
+
+    if (focused)
+        d.strokeRound(inset(*focused, 4), d.vfd() ? 2.f : 10.f, p.accent, 4);
     d.unclip();
-    if (sheetListLimit > 0)
-        drawScrollbar(d, rail, sheetListScroll, sheetListLimit, Action::SheetRail, dotRailTicks);
+    hitClip.reset();
+    drawScrollbar(d, {railBox.x, settingsBox.y, railBox.w, settingsBox.h}, sheetListScroll,
+                  sheetListLimit, Action::SheetRail, dotRailTicks);
 }
 
-void DeckUi::settingsUi(Draw& d)
+void DeckUi::settingsTabBar(Draw& d)
 {
     const auto& p = d.p();
     constexpr float edge = 2.f;
@@ -2395,8 +2531,31 @@ void DeckUi::settingsUi(Draw& d)
     constexpr float iconSize = 32.f;
     d.icon("close", {close.x + (close.w - iconSize) / 2, (close.h - edge - iconSize) / 2, iconSize, iconSize},
            mix(p.text, p.accent, closePress));
-    d.label("Settings", {tabBarFrame.x + 24, 0, 480, cover.h - edge},
-            Size::Sub, p.text, Face::Display, Align::Left, true);
+    constexpr std::array names{"Settings", "Audio"};
+    constexpr std::array icons{"settings", "speaker"};
+    constexpr float tabWidth = (tabBarFrame.w - closeWidth) / 2.f;
+    constexpr float gap = 12.f;
+    for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+        const Rect box{tabBarFrame.x + tabWidth * i, 0, tabWidth, cover.h};
+        const Rect face{box.x, box.y, box.w, box.h - edge};
+        const bool active = (sheet == Sheet::Output) == (i == 1);
+        hit(box, Action::PanelTab, i);
+        const float press = activePressAmount(Action::PanelTab, i, box);
+        if (active || press > 0.f)
+            fillCardZone(d, face, interior, tabBarRadius - edge, mix(active ? p.card : p.elevated, p.raised, press));
+        const float labelW = d.textWidth(names[i], Size::Sub, Face::Display, true);
+        const float x = box.x + even((box.w - iconSize - gap - labelW) / 2.f);
+        d.icon(icons[i], {x, (face.h - iconSize) / 2, iconSize, iconSize}, active ? p.accent : p.dim);
+        d.label(names[i], {x + iconSize + gap, box.y, labelW + 4, face.h}, Size::Sub,
+                active ? p.text : p.dim, Face::Display, Align::Left, true);
+    }
+    d.rect({tabBarFrame.x + tabWidth - edge / 2, 0, edge, cover.h - edge}, p.border);
+}
+
+void DeckUi::settingsUi(Draw& d)
+{
+    const auto& p = d.p();
+    constexpr float edge = 2.f;
     const float radius = d.vfd() ? 2.f : 16.f;
 
     settingsLimit = std::max(0.f, settingsContentHeight() + 8.f - settingsBox.h);
@@ -2589,9 +2748,8 @@ void DeckUi::settingsUi(Draw& d)
         d.strokeRound(inset(*focused, 4), d.vfd() ? 2.f : 10.f, p.accent, 4);
     d.unclip();
     hitClip.reset();
-    if (settingsLimit > 0)
-        drawScrollbar(d, {railBox.x, settingsBox.y, railBox.w, settingsBox.h}, settingsScroll,
-                      settingsLimit, Action::SettingsRail, dotRailTicks);
+    drawScrollbar(d, {railBox.x, settingsBox.y, railBox.w, settingsBox.h}, settingsScroll,
+                  settingsLimit, Action::SettingsRail, dotRailTicks);
 }
 
 void DeckUi::overlay(Draw& d)
@@ -2617,10 +2775,6 @@ void DeckUi::overlay(Draw& d)
         return;
     }
 
-    if (sheet == Sheet::Output) {
-        audioOutputUi(d);
-        return;
-    }
     const Track* track = (contextTrack >= 0 && contextTrack < static_cast<int>(player.tracks.size()))
                        ? &player.tracks[contextTrack] : nullptr;
     const auto items = options();
@@ -3432,7 +3586,7 @@ void DeckUi::openSheet(Sheet next)
             cancelInput();
         hits.clear();
     }
-    if (next == Sheet::Settings && previous == Sheet::None) {
+    if ((next == Sheet::Settings || next == Sheet::Output) && previous == Sheet::None) {
         settingsReturnKeypad = keypad;
         targetSettingsScroll(0.f, false);
     } else if (next == Sheet::None && settingsReturnKeypad) {
@@ -3520,7 +3674,7 @@ void DeckUi::closeInput(bool doConfirm)
 void DeckUi::back()
 {
     nextListStep = 0;
-    if (sheet == Sheet::Settings) {
+    if (sheet == Sheet::Settings || sheet == Sheet::Output) {
         openSheet(Sheet::None);
         return;
     }
@@ -3618,6 +3772,20 @@ void DeckUi::activate(Action action, int data)
         if (textInput())
             closeInput(false);
         openSheet(Sheet::Output);
+        break;
+    case Action::PanelTab: {
+        const auto next = data == 0 ? Sheet::Settings : Sheet::Output;
+        if ((sheet == Sheet::Settings || sheet == Sheet::Output) && sheet != next)
+            openSheet(next);
+        break;
+    }
+    case Action::NoiseMode:
+        if (sheet == Sheet::Output && data >= 0 && data < static_cast<int>(noiseModes.size())) {
+            if (const auto* device = audioSettingsDevice()) {
+                sheetSelection = audioOutputRows();
+                bluetooth.setNoiseMode(*device, noiseModes[data]);
+            }
+        }
         break;
     case Action::BluetoothUnpair: {
         const auto* device = audioDevice(data);
@@ -4440,7 +4608,9 @@ void DeckUi::sheetKey(SDL_Keycode value)
     }
 
     const bool audioSheet = sheet == Sheet::Output;
-    const int count = audioSheet ? audioOutputRows() : static_cast<int>(options().size());
+    const auto* accessory = audioSheet ? audioSettingsDevice() : nullptr;
+    const bool hasNoise = accessory && accessory->airPods->noise;
+    const int count = audioSheet ? audioOutputRows() + hasNoise : static_cast<int>(options().size());
     const int columns = sheet == Sheet::Track || sheet == Sheet::Order ? 2 : 1;
     if (confirm(value) && (count > 0 || (audioSheet && sheetSelection == audioHeaderSelection))) {
         activate(Action::Option, sheetSelection);
@@ -4547,7 +4717,7 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         beginTwoStep("back", uiAction, 0, [this, from = tab, shown = sheet, editing = input, started = SDL_GetTicks()] {
             if (tab != from || input != editing)
                 return;
-            if (shown == Sheet::Settings || shown == Sheet::LibrarySync) {
+            if (shown == Sheet::Settings || shown == Sheet::Output || shown == Sheet::LibrarySync) {
                 if (sheet == shown)
                     activate(Action::Back, 0);
             } else if (from != Tab::Deck && SDL_GetTicks() - started >= backHoldMs) {
@@ -4602,10 +4772,13 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         }
         return;
     }
-    if (controller && value == SDLK_AC_BACK) {
-        if (sheet != Sheet::Output && sheet != Sheet::MissingFiles) {
-            keypad = true;
-            holdAction(voiceFor(Action::Output), Action::Output);
+    if ((controller && value == SDLK_AC_BACK) || (value == SDLK_O && !textInput())) {
+        if (!repeated && sheet != Sheet::Output && sheet != Sheet::MissingFiles) {
+            beginTwoStep({}, Action::Output, 0, [this] {
+                activate(Action::Output, 0);
+                if (sheet == Sheet::Output)
+                    keypad = true;
+            });
         }
         return;
     }
@@ -4671,14 +4844,17 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         }
         return;
     }
-    if (value == SDLK_S || value == SDLK_TAB) {
-        if (!repeated && (sheet == Sheet::None || sheet == Sheet::Settings)) {
-            const auto action = sheet == Sheet::Settings ? Action::Back : Action::Settings;
-            beginTwoStep(voiceFor(action), action, 0, [this, shown = sheet, from = tab, depth = details.size(), action] {
+    if (value == SDLK_G) {
+        if (!repeated && (sheet == Sheet::None || sheet == Sheet::Settings || sheet == Sheet::Output)) {
+            const auto action = sheet == Sheet::None ? Action::Settings
+                              : sheet == Sheet::Settings ? Action::PanelTab : Action::Back;
+            const int data = action == Action::PanelTab ? 1 : 0;
+            beginTwoStep(voiceFor(action, data), action, data,
+                         [this, shown = sheet, from = tab, depth = details.size(), action, data] {
                 if (sheet != shown || tab != from || details.size() != depth || textInput())
                     return;
-                activate(action, 0);
-                if (sheet == Sheet::Settings)
+                activate(action, data);
+                if (sheet == Sheet::Settings || sheet == Sheet::Output)
                     keypad = true;
             });
         }
@@ -4715,9 +4891,11 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         });
         return;
     }
-    if (value == SDLK_G && !repeated) {
-        player.chime("", false);
-        holdAction("NONE", Action::Star, player.current);
+    if (value == SDLK_S || value == SDLK_TAB) {
+        if (!repeated && player.track()) {
+            player.chime("", false);
+            holdAction("NONE", Action::Star, player.current);
+        }
         return;
     }
     if (value == SDLK_ESCAPE || value == SDLK_B) {
@@ -4726,6 +4904,15 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
         } else {
             holdBack(Action::Back);
         }
+        return;
+    }
+    if ((sheet == Sheet::Settings || sheet == Sheet::Output) && (value == SDLK_Q || value == SDLK_E)) {
+        const int next = value == SDLK_E ? 1 : 0;
+        if (!repeated && next != (sheet == Sheet::Output))
+            beginTwoStep({}, Action::PanelTab, next, [this, shown = sheet, next] {
+                if (sheet == shown)
+                    activate(Action::PanelTab, next);
+            });
         return;
     }
     if (sheet == Sheet::Settings) {
@@ -4747,6 +4934,23 @@ void DeckUi::key(SDL_Keycode value, bool down, bool repeated, bool controller)
     }
     if (sheet != Sheet::None) {
         keypad = true;
+        if (sheet == Sheet::Output && sheetSelection == audioOutputRows() &&
+            (confirm(value) || value == SDLK_LEFT || value == SDLK_RIGHT)) {
+            const auto* device = audioSettingsDevice();
+            if (!repeated && !bluetooth.busy() && device && device->airPods->noise) {
+                const int count = static_cast<int>(noiseModes.size());
+                const auto current = std::ranges::find(noiseModes, *device->airPods->noise) - noiseModes.begin();
+                const int next = current == count ? (value == SDLK_LEFT ? count - 1 : 0)
+                               : confirm(value) ? (static_cast<int>(current) + 1) % count
+                               : std::clamp(static_cast<int>(current) + (value == SDLK_LEFT ? -1 : 1), 0, count - 1);
+                beginTwoStep({}, Action::NoiseMode, next, [this, next, id = device->id] {
+                    const auto* active = audioSettingsDevice();
+                    if (sheet == Sheet::Output && sheetSelection == audioOutputRows() && active && active->id == id)
+                        activate(Action::NoiseMode, next);
+                });
+            }
+            return;
+        }
         if (sheet == Sheet::Output && value == SDLK_Y) {
             const auto* device = audioDevice(sheetSelection);
             if (!repeated && !bluetooth.busy() && device && device->paired) {
@@ -5004,6 +5208,8 @@ WebConfigState::Bluetooth DeckUi::webBluetooth() const
     case State::Pairing: state.message = "Connecting…"; break;
     case State::Disconnecting: state.message = "Switching audio output…"; break;
     case State::Unpairing: state.message = "Forgetting device…"; break;
+    case State::SettingNoise: state.message = "Changing noise control…"; break;
+    case State::NoiseFailed: state.message = "Could not change noise control."; state.error = true; break;
     case State::Failed: state.message = "Could not connect to the Bluetooth device."; state.error = true; break;
     case State::DisconnectFailed: state.message = "Could not switch to built-in audio."; state.error = true; break;
     case State::UnpairFailed: state.message = "Could not forget the Bluetooth device."; state.error = true; break;

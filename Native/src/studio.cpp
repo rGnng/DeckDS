@@ -240,8 +240,8 @@ void Studio::drawSidebar(Draw& d, const DeckUi& ui, std::string_view scaleDetail
     d.circle(stick.x + 44 + stickX * 20, stick.y + 44 + stickY * 20, 23, p.raised);
     button(126, 583, 68, "Start", SDLK_SPACE);
     button(202, 583, 70, "Select", SDLK_S);
-    button(126, 635, 68, "Star", SDLK_G);
-    button(202, 635, 70, "Now", SDLK_H);
+    button(126, 635, 68, "LB1", SDLK_G);
+    button(202, 635, 70, "LB2", SDLK_AC_BACK);
 
     button(0, 698, 64, "Vol −", SDLK_VOLUMEDOWN);
     button(70, 698, 64, "Vol +", SDLK_VOLUMEUP);
@@ -268,7 +268,7 @@ void Studio::drawHelp(Draw& d, float width, float height)
     const std::pair<std::string_view, std::string_view> shortcuts[] = {
         {"Q / E", "L1 / R1 tabs"}, {"1 / 2", "L2 / R2 previous and next"},
         {"Arrows", "D-pad / hold Left or Right to seek"}, {"Enter / Z", "A / select"}, {"X / Backspace", "B / back"},
-        {"Space / Tab", "Start / Select"}, {"C / V", "X / Y"}, {"D / H", "Star / Now"},
+        {"Space / Tab", "Start / Select (star)"}, {"C / V", "X / Y"}, {"D / O", "LB1 / LB2"},
         {"P / L", "Power / Lid"}, {"/", "Search library"}, {"F2", "Cycle display modes"}
     };
     for (size_t i = 0; i < std::size(shortcuts); ++i) {
@@ -428,6 +428,7 @@ void Studio::keyVisual(const DeckUi& ui, SDL_Keycode key, bool down)
         case SDLK_1: return SDLK_LEFTBRACKET;
         case SDLK_2: return SDLK_RIGHTBRACKET;
         case SDLK_D: return SDLK_G;
+        case SDLK_O: return SDLK_AC_BACK;
         case SDLK_TAB: return SDLK_S;
         case SDLK_P: return SDLK_POWER;
         default: return k;
