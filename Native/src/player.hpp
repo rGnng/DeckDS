@@ -67,6 +67,7 @@ public:
 
     void setMediaLibrary(MediaLibrary library);
     void refreshMediaLibrary(MediaLibrary library);
+    void remapSongIds(const MusicIdAliases& renamed);
     std::vector<int> removeMediaTracks(std::span<const std::string> ids);
     bool hasMediaLibrary() const { return mediaLibraryActive; }
     const Track* track() const;

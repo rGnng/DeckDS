@@ -7,6 +7,9 @@
 
 #if defined(DECKDS_FFMPEG)
 #include "music_identity.hpp"
+#include "library_sync.hpp"
+
+#include <cstdlib>
 
 #include <array>
 #include <cctype>
@@ -373,6 +376,11 @@ public:
     void exec(const char* sql) { checkSql(db.get(), sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr)); }
     Statement query(const char* sql) { return Statement(db.get(), sql); }
     int changes() const { return sqlite3_changes(db.get()); }
+    void rollback()
+    {
+        if (!sqlite3_get_autocommit(db.get()))
+            exec("ROLLBACK;");
+    }
 
     bool hasTable(std::string_view name)
     {
@@ -401,7 +409,8 @@ public:
             CREATE TABLE IF NOT EXISTS music_sources(
                 id TEXT PRIMARY KEY, root TEXT NOT NULL UNIQUE, original_root TEXT NOT NULL,
                 identifier TEXT NOT NULL, id_namespace TEXT NOT NULL, sync_url TEXT,
-                enabled INTEGER NOT NULL DEFAULT 1
+                enabled INTEGER NOT NULL DEFAULT 1, sync_quality INTEGER NOT NULL DEFAULT 256,
+                sync_remove_deleted INTEGER NOT NULL DEFAULT 1
             );
             CREATE TABLE IF NOT EXISTS music_entries(
                 source TEXT NOT NULL, relative TEXT NOT NULL,
@@ -416,6 +425,12 @@ public:
                 position_tags_checked INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(source, relative)
             );
+            CREATE TABLE IF NOT EXISTS music_sync_files(
+                source TEXT NOT NULL, original TEXT NOT NULL, relative TEXT NOT NULL,
+                revision TEXT NOT NULL, quality INTEGER NOT NULL, digest TEXT NOT NULL,
+                local_size INTEGER NOT NULL DEFAULT -1, local_mtime INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(source, original), UNIQUE(source, relative)
+            );
             CREATE TABLE IF NOT EXISTS music_id_aliases(
                 old_id TEXT PRIMARY KEY, source TEXT NOT NULL, relative TEXT NOT NULL
             );
@@ -427,16 +442,25 @@ public:
             exec("ALTER TABLE music_sources ADD COLUMN sync_url TEXT;");
         if (!query("SELECT 1 FROM pragma_table_info('music_sources') WHERE name='enabled';").next())
             exec("ALTER TABLE music_sources ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;");
+        if (!query("SELECT 1 FROM pragma_table_info('music_sources') WHERE name='sync_quality';").next())
+            exec("ALTER TABLE music_sources ADD COLUMN sync_quality INTEGER NOT NULL DEFAULT 256;");
+        if (!query("SELECT 1 FROM pragma_table_info('music_sources') WHERE name='sync_remove_deleted';").next())
+            exec("ALTER TABLE music_sources ADD COLUMN sync_remove_deleted INTEGER NOT NULL DEFAULT 1;");
+        if (!query("SELECT 1 FROM pragma_table_info('music_sync_files') WHERE name='local_size';").next()) {
+            exec("ALTER TABLE music_sync_files ADD COLUMN local_size INTEGER NOT NULL DEFAULT -1;");
+            exec("ALTER TABLE music_sync_files ADD COLUMN local_mtime INTEGER NOT NULL DEFAULT 0;");
+        }
         if (!query("SELECT 1 FROM pragma_table_info('music_entries') WHERE name='position_tags_checked';").next())
             exec("ALTER TABLE music_entries ADD COLUMN position_tags_checked INTEGER NOT NULL DEFAULT 0;");
     }
 
     std::vector<MusicFolder> folders()
     {
-        auto rows = query("SELECT id,root,original_root,identifier,id_namespace,sync_url,enabled FROM music_sources ORDER BY rowid;");
+        auto rows = query("SELECT id,root,original_root,identifier,id_namespace,sync_url,enabled,sync_quality,sync_remove_deleted FROM music_sources ORDER BY rowid;");
         std::vector<MusicFolder> result;
         while (rows.next())
-            result.push_back({rows.text(0), rows.text(1), rows.text(2), rows.text(3), rows.text(4), rows.text(5), rows.number(6) != 0});
+            result.push_back({rows.text(0), rows.text(1), rows.text(2), rows.text(3), rows.text(4), rows.text(5), rows.number(6) != 0,
+                              static_cast<int>(rows.number(7)), rows.number(8) != 0});
         return result;
     }
 
@@ -456,10 +480,12 @@ public:
     MediaLibrary load(const MusicFolder& folder, std::vector<size_t>* staleDates = nullptr)
     {
         auto files = query(R"sql(
-            SELECT relative, title, artist, album, album_artist, format, rate, bitrate, modified, added,
+            SELECT music_entries.relative, title, artist, album, album_artist, format, rate, bitrate, modified, added,
                    disc, number, year, duration, channels, bit_depth, bytes, mtime, lossless, missing,
-                   identity_artist, identity_album, identity_album_artist, position_tags_checked
-            FROM music_entries WHERE source = ? ORDER BY rowid;
+                   identity_artist, identity_album, identity_album_artist, position_tags_checked,
+                   COALESCE(sync.original, music_entries.relative)
+            FROM music_entries LEFT JOIN music_sync_files AS sync ON sync.source=music_entries.source AND sync.relative=music_entries.relative
+            WHERE music_entries.source = ? ORDER BY music_entries.rowid;
         )sql");
         files.bind(1, folder.id);
         MediaLibrary library;
@@ -493,10 +519,18 @@ public:
             file.identityAlbum = files.text(21);
             file.identityAlbumArtist = files.text(22);
             file.positionTagsChecked = files.number(23) != 0;
-            assignIds(file, folder, relative);
+            assignIds(file, folder, files.text(24));
             library.missing += folder.enabled && file.missing;
         }
         return library;
+    }
+
+    std::string syncIdentity(std::string_view library, std::string_view relative)
+    {
+        auto row = query("SELECT original FROM music_sync_files WHERE source=? AND relative=?;");
+        row.bind(1, library);
+        row.bind(2, relative);
+        return row.next() ? row.text(0) : std::string(relative);
     }
 
     static void assignIds(MediaFile& file, const MusicFolder& folder, std::string_view relative)
@@ -576,7 +610,7 @@ void validateIdentifier(MusicIndex& index, const std::vector<MusicFolder>& folde
     if (normal.empty() || identifier.size() > 128)
         throw std::runtime_error("Enter a library identifier of up to 128 bytes.");
     for (const auto& folder : folders) {
-        if (folder.id != except && musicNamespace(folder.identifier) == normal)
+        if (folder.id != except && (musicNamespace(folder.identifier) == normal || folder.idNamespace == normal))
             throw std::runtime_error("That library identifier is already in use.");
     }
     auto reserved = index.query("SELECT 1 FROM music_namespaces WHERE namespace=? AND source<>?;");
@@ -596,13 +630,18 @@ void reserveNamespace(MusicIndex& index, std::string_view nameSpace, std::string
 
 void insertFolder(MusicIndex& index, const MusicFolder& folder)
 {
-    auto insert = index.query("INSERT INTO music_sources(id,root,original_root,identifier,id_namespace,sync_url) VALUES(?,?,?,?,?,NULLIF(?,''));");
+    auto insert = index.query(R"sql(
+        INSERT INTO music_sources(id,root,original_root,identifier,id_namespace,sync_url,sync_quality,sync_remove_deleted)
+        VALUES(?,?,?,?,?,NULLIF(?,''),?,?);
+    )sql");
     insert.bind(1, folder.id);
     insert.bind(2, folder.root);
     insert.bind(3, folder.originalRoot);
     insert.bind(4, folder.identifier);
     insert.bind(5, folder.idNamespace);
-    insert.bind(6, folder.syncUrl);
+    insert.bind(6, syncServerUrl(folder.syncUrl));
+    insert.bind(7, folder.syncQuality);
+    insert.bind(8, folder.syncRemoveDeleted);
     insert.write();
     if (!folder.idNamespace.empty())
         reserveNamespace(index, folder.idNamespace, folder.id);
@@ -617,8 +656,32 @@ void migrateMusicSyncUrl(MusicIndex& index, std::string_view previousUrl)
         UPDATE music_sources SET sync_url=?
         WHERE id=(SELECT id FROM music_sources ORDER BY rowid LIMIT 1) AND sync_url IS NULL;
     )sql");
-    update.bind(1, previousUrl);
+    update.bind(1, syncServerUrl(previousUrl));
     update.write();
+}
+
+void normalizeMusicSyncUrls(MusicIndex& index)
+{
+    std::vector<std::pair<std::string, std::string>> changes;
+    auto rows = index.query("SELECT id,sync_url FROM music_sources WHERE sync_url IS NOT NULL;");
+    while (rows.next()) {
+        const auto stored = rows.text(1);
+        auto normalized = syncServerUrl(stored);
+        if (stored != normalized)
+            changes.emplace_back(rows.text(0), std::move(normalized));
+    }
+    auto update = index.query("UPDATE music_sources SET sync_url=? WHERE id=?;");
+    for (const auto& [id, url] : changes) {
+        update.bind(1, url);
+        update.bind(2, id);
+        update.write();
+    }
+}
+
+void verifyRunning(std::stop_token stop)
+{
+    if (stop.stop_requested())
+        throw std::runtime_error("Library operation canceled.");
 }
 
 const MusicFolder& requireFolder(const std::vector<MusicFolder>& folders, std::string_view id)
@@ -630,13 +693,23 @@ const MusicFolder& requireFolder(const std::vector<MusicFolder>& folders, std::s
 }
 
 void writeLibrarySettings(MusicIndex& index, std::string_view library, std::string_view identifier,
-                          std::optional<std::string_view> syncUrl)
+                          std::string_view nameSpace, std::optional<std::string_view> syncUrl,
+                          std::optional<int> quality, std::optional<bool> removeDeleted)
 {
-    auto update = index.query("UPDATE music_sources SET identifier=?, sync_url=CASE WHEN ? THEN ? ELSE sync_url END WHERE id=?;");
+    auto update = index.query(R"sql(
+        UPDATE music_sources SET identifier=?, id_namespace=?, sync_url=CASE WHEN ? THEN ? ELSE sync_url END,
+            sync_quality=CASE WHEN ? THEN ? ELSE sync_quality END,
+            sync_remove_deleted=CASE WHEN ? THEN ? ELSE sync_remove_deleted END WHERE id=?;
+    )sql");
     update.bind(1, identifier);
-    update.bind(2, syncUrl.has_value());
-    update.bind(3, syncUrl.value_or(std::string_view{}));
-    update.bind(4, library);
+    update.bind(2, nameSpace);
+    update.bind(3, syncUrl.has_value());
+    update.bind(4, syncServerUrl(syncUrl.value_or(std::string_view{})));
+    update.bind(5, quality.has_value());
+    update.bind(6, quality.value_or(0));
+    update.bind(7, removeDeleted.has_value());
+    update.bind(8, removeDeleted.value_or(true));
+    update.bind(9, library);
     update.write();
 }
 
@@ -670,6 +743,55 @@ void saveLibraryNamespace(MusicIndex& index, Statement& update, std::string_view
     update.write();
 }
 
+MusicIdAliases prepareLibraryRename(MusicIndex& index, const MusicFolder& folder,
+                                  std::string_view nameSpace, std::stop_token stop)
+{
+    MusicIdAliases renamed;
+    if (folder.idNamespace == nameSpace)
+        return renamed;
+
+    auto files = index.query(R"sql(
+        SELECT entries.relative, COALESCE(sync.original, entries.relative)
+        FROM music_entries AS entries LEFT JOIN music_sync_files AS sync USING(source, relative)
+        WHERE entries.source=?;
+    )sql");
+    files.bind(1, folder.id);
+    auto alias = index.query(writeSongAlias);
+    std::unordered_set<std::string> newIds;
+    while (files.next()) {
+        verifyRunning(stop);
+        const auto identity = files.text(1);
+        auto before = indexedSongId(folder, identity);
+        auto after = musicSongId(nameSpace, identity);
+        if (!newIds.insert(after).second)
+            throw std::runtime_error("Two files have the same song ID. Check for matching normalized paths.");
+        if (before != after) {
+            saveSongAlias(index, alias, before, folder.id, files.text(0));
+            renamed.emplace(std::move(before), std::move(after));
+        }
+    }
+
+    if (!newIds.empty()) {
+        auto others = index.query(R"sql(
+            SELECT sources.id_namespace, COALESCE(sync.original, entries.relative)
+            FROM music_entries AS entries JOIN music_sources AS sources ON sources.id=entries.source
+            LEFT JOIN music_sync_files AS sync USING(source, relative)
+            WHERE entries.source<>?;
+        )sql");
+        others.bind(1, folder.id);
+        while (others.next()) {
+            verifyRunning(stop);
+            const auto otherNamespace = others.text(0);
+            const auto path = others.text(1);
+            const auto id = otherNamespace.empty() ? mediaKey(path) : musicSongId(otherNamespace, path);
+            if (newIds.contains(id))
+                throw std::runtime_error("The new identifier would produce a song ID already used by another library.");
+        }
+    }
+    reserveNamespace(index, nameSpace, folder.id);
+    return renamed;
+}
+
 bool initializeMissingNamespaces(MusicIndex& index)
 {
     const auto folders = index.folders();
@@ -688,7 +810,7 @@ bool initializeMissingNamespaces(MusicIndex& index)
         files.bind(1, folder.id);
         while (files.next()) {
             const auto relative = files.text(0);
-            if (!songIds.insert(musicSongId(nameSpace, relative)).second)
+            if (!songIds.insert(musicSongId(nameSpace, index.syncIdentity(folder.id, relative))).second)
                 throw std::runtime_error("Two files have the same song ID. Check for matching normalized paths.");
             if (migrate)
                 saveSongAlias(index, alias, mediaKey(relative), folder.id, relative);
@@ -777,6 +899,7 @@ bool initializeMusicIndex(const std::filesystem::path& database, const std::file
             }
         }
     }
+    normalizeMusicSyncUrls(index);
     const bool initializedNamespaces = initializeMissingNamespaces(index);
     migrateMusicSyncUrl(index, previousSyncUrl);
     index.exec("COMMIT;");
@@ -810,10 +933,11 @@ MusicIdAliases musicIdAliases(const std::filesystem::path& database)
 {
     MusicIndex index(database, SQLITE_OPEN_READONLY);
     auto rows = index.query(R"sql(
-        SELECT aliases.old_id, aliases.relative, sources.id_namespace
+        SELECT aliases.old_id, COALESCE(sync.original, aliases.relative), sources.id_namespace
         FROM music_id_aliases AS aliases
         JOIN music_entries AS entries ON entries.source=aliases.source AND entries.relative=aliases.relative
-        JOIN music_sources AS sources ON sources.id=aliases.source;
+        JOIN music_sources AS sources ON sources.id=aliases.source
+        LEFT JOIN music_sync_files AS sync ON sync.source=aliases.source AND sync.relative=aliases.relative;
     )sql");
     MusicIdAliases aliases;
     while (rows.next())
@@ -822,7 +946,7 @@ MusicIdAliases musicIdAliases(const std::filesystem::path& database)
 }
 
 void addMusicFolder(const std::filesystem::path& database, const std::filesystem::path& path, std::string_view identifier,
-                    std::string_view previousSyncUrl, std::string_view syncUrl)
+                    std::string_view previousSyncUrl, std::string_view syncUrl, int syncQuality, bool syncRemoveDeleted)
 {
     const auto root = canonicalMusicFolder(path).string();
     MusicIndex index(database, SQLITE_OPEN_READWRITE);
@@ -833,7 +957,7 @@ void addMusicFolder(const std::filesystem::path& database, const std::filesystem
     auto name = musicIdentifier(identifier);
     if (existing != folders.end()) {
         if ((name.empty() || musicNamespace(name) == musicNamespace(existing->identifier)) &&
-            (syncUrl.empty() || syncUrl == existing->syncUrl))
+            (syncUrl.empty() || syncServerUrl(syncUrl) == existing->syncUrl))
             return;
         throw std::runtime_error("That music folder already belongs to a library.");
     }
@@ -853,30 +977,36 @@ void addMusicFolder(const std::filesystem::path& database, const std::filesystem
     if (std::ranges::find(folders, id, &MusicFolder::id) != folders.end())
         throw std::runtime_error("That folder created an existing library. Use Relocate to update its location.");
     validateIdentifier(index, folders, name, {});
-    insertFolder(index, {id, root, root, name, musicNamespace(name), std::string(syncUrl)});
+    insertFolder(index, {id, root, root, name, musicNamespace(name), std::string(syncUrl), true,
+                         syncQuality, syncRemoveDeleted});
     migrateMusicSyncUrl(index, previousSyncUrl);
     index.exec("COMMIT;");
 }
 
-void renameMusicFolder(const std::filesystem::path& database, std::string_view library, std::string_view identifier,
-                       std::optional<std::string_view> syncUrl)
+MusicIdAliases renameMusicFolder(const std::filesystem::path& database, std::string_view library, std::string_view identifier,
+                       std::optional<std::string_view> syncUrl, std::optional<int> syncQuality,
+                       std::optional<bool> syncRemoveDeleted, std::stop_token stop)
 {
     MusicIndex index(database, SQLITE_OPEN_READWRITE);
-    const std::stop_token stop;
+    verifyRunning(stop);
     index.begin(stop);
     const auto folders = index.folders();
-    requireFolder(folders, library);
+    const auto& folder = requireFolder(folders, library);
     const auto name = musicIdentifier(identifier);
     validateIdentifier(index, folders, name, library);
-    writeLibrarySettings(index, library, name, syncUrl);
+    const auto nameSpace = musicNamespace(name);
+    auto renamed = prepareLibraryRename(index, folder, nameSpace, stop);
+    writeLibrarySettings(index, library, name, nameSpace, syncUrl, syncQuality, syncRemoveDeleted);
+    verifyRunning(stop);
     index.exec("COMMIT;");
+    return renamed;
 }
 
 void setMusicSyncUrl(const std::filesystem::path& database, std::string_view library, std::string_view url)
 {
     MusicIndex index(database, SQLITE_OPEN_READWRITE);
     auto update = index.query("UPDATE music_sources SET sync_url=? WHERE id=?;");
-    update.bind(1, url);
+    update.bind(1, syncServerUrl(url));
     update.bind(2, library);
     update.write();
     if (!index.changes())
@@ -1020,7 +1150,7 @@ MediaLibrary scanFolder(MusicIndex& index, const MusicFolder& folder, const std:
             continue;
         }
         const std::string relative = entry.path().lexically_relative(root).generic_string();
-        MusicIndex::assignIds(media, folder, relative);
+        MusicIndex::assignIds(media, folder, index.syncIdentity(folder.id, relative));
         media.bytes = size;
         media.modificationStamp = ticks;
         media.added = modificationTime(stamp);
@@ -1121,7 +1251,7 @@ std::vector<std::string> removeMissingMusic(std::span<const MusicPath> paths, st
         erase.bind(2, path.relative);
         erase.write();
         if (index.changes()) {
-            removed.push_back(indexedSongId(folder, path.relative));
+            removed.push_back(indexedSongId(folder, index.syncIdentity(folder.id, path.relative)));
             checkedRoots.insert(folder.root);
             eraseAlias.bind(1, path.library);
             eraseAlias.bind(2, path.relative);
@@ -1140,12 +1270,6 @@ std::vector<std::string> removeMissingMusic(std::span<const MusicPath> paths, st
 }
 
 namespace {
-void verifyRunning(std::stop_token stop)
-{
-    if (stop.stop_requested())
-        throw std::runtime_error("Library operation canceled.");
-}
-
 MusicRelocation planRelocation(MusicIndex& index, std::string_view library,
                                std::string_view destination, std::stop_token stop,
                                const std::optional<MusicLibrarySettings>& settings)
@@ -1156,7 +1280,8 @@ MusicRelocation planRelocation(MusicIndex& index, std::string_view library,
     if (settings) {
         auto identifier = musicIdentifier(settings->identifier);
         validateIdentifier(index, plan.folders, identifier, folder.id);
-        plan.settings = MusicLibrarySettings{std::move(identifier), settings->syncUrl};
+        plan.settings = MusicLibrarySettings{std::move(identifier), syncServerUrl(settings->syncUrl),
+                                             settings->syncQuality, settings->syncRemoveDeleted};
     }
     const auto root = canonicalMusicFolder(destination);
     if (root == folder.root)
@@ -1212,8 +1337,13 @@ void relocateMusicLibrary(const std::filesystem::path& database, const MusicRelo
     root.bind(1, plan.destination);
     root.bind(2, plan.library);
     root.write();
-    if (plan.settings)
-        writeLibrarySettings(index, plan.library, plan.settings->identifier, plan.settings->syncUrl);
+    if (plan.settings) {
+        const auto& folder = requireFolder(plan.folders, plan.library);
+        const auto nameSpace = musicNamespace(plan.settings->identifier);
+        prepareLibraryRename(index, folder, nameSpace, stop);
+        writeLibrarySettings(index, plan.library, plan.settings->identifier, nameSpace, plan.settings->syncUrl,
+                             plan.settings->syncQuality, plan.settings->syncRemoveDeleted);
+    }
     auto reset = index.query("UPDATE music_entries SET missing=0 WHERE source=?;");
     reset.bind(1, plan.library);
     reset.write();
@@ -1228,74 +1358,318 @@ void relocateMusicLibrary(const std::filesystem::path& database, const MusicRelo
     index.exec("COMMIT;");
 }
 
-void rekeyMusicIndex(const std::filesystem::path& database, const std::filesystem::path& backup,
-                     MediaScanProgress& progress, std::stop_token stop)
+namespace {
+std::filesystem::path syncDestination(const std::filesystem::path& root, const std::string& relative)
 {
-    verifyRunning(stop);
-    MusicIndex index(database, SQLITE_OPEN_READWRITE);
-    index.backup(backup);
-    index.begin(stop);
-    const auto folders = index.folders();
-    if (folders.empty())
-        throw std::runtime_error("Add a music folder first.");
-    for (const auto& folder : folders)
-        validateIdentifier(index, folders, folder.identifier, folder.id);
+    const auto target = root / relative;
+    for (auto parent = target.parent_path(); parent != root; parent = parent.parent_path()) {
+        const auto status = std::filesystem::symlink_status(parent);
+        if (std::filesystem::exists(status) && !std::filesystem::is_directory(status))
+            throw std::runtime_error("A sync folder conflicts with an existing file: " + relative);
+    }
+    const auto status = std::filesystem::symlink_status(target);
+    if (std::filesystem::exists(status) && !std::filesystem::is_regular_file(status))
+        throw std::runtime_error("A sync file conflicts with an existing path: " + relative);
+    return target;
+}
+
+struct SyncWorkspace {
+    std::filesystem::path path;
+    explicit SyncWorkspace(const std::filesystem::path& root)
     {
-        auto count = index.query("SELECT count(*) FROM music_entries;");
-        if (count.next())
-            progress.total.store(static_cast<size_t>(count.number(0)), std::memory_order_relaxed);
+        auto pattern = (root / ".deckds-sync-XXXXXX").string();
+        const auto* created = mkdtemp(pattern.data());
+        if (!created)
+            throw std::runtime_error("Unable to create a temporary folder in the library.");
+        path = created;
+    }
+    ~SyncWorkspace()
+    {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+};
+
+struct SyncFileStamp {
+    sqlite3_int64 size = -1, modified = 0;
+    bool operator==(const SyncFileStamp&) const = default;
+};
+
+SyncFileStamp syncFileStamp(const std::filesystem::path& path)
+{
+    return {static_cast<sqlite3_int64>(std::filesystem::file_size(path)),
+            std::filesystem::last_write_time(path).time_since_epoch().count()};
+}
+
+struct SyncedFile {
+    std::string relative, revision, digest;
+    int quality = 0;
+    SyncFileStamp stamp{};
+};
+
+SyncedFile previousSyncFile(MusicIndex& index, std::string_view id, std::string_view path)
+{
+    auto row = index.query(R"sql(
+        SELECT relative,revision,digest,quality,local_size,local_mtime FROM music_sync_files WHERE source=? AND original=?;
+    )sql");
+    row.bind(1, id);
+    row.bind(2, path);
+    return row.next() ? SyncedFile{row.text(0), row.text(1), row.text(2), static_cast<int>(row.number(3)),
+                                  {row.number(4), row.number(5)}} : SyncedFile{};
+}
+
+void saveSyncStamp(MusicIndex& index, std::string_view library, std::string_view original, SyncFileStamp stamp)
+{
+    auto update = index.query("UPDATE music_sync_files SET local_size=?,local_mtime=? WHERE source=? AND original=?;");
+    update.bind(1, stamp.size);
+    update.bind(2, stamp.modified);
+    update.bind(3, library);
+    update.bind(4, original);
+    update.write();
+}
+
+void saveSyncFile(MusicIndex& index, const MusicFolder& folder, const SyncSourceFile& file, const SyncDownload& download,
+                  std::string_view relative, const SyncedFile& previous, bool replace)
+{
+    auto owner = index.query("SELECT 1 FROM music_sync_files WHERE source=? AND relative=? AND original<>?;");
+    owner.bind(1, folder.id);
+    owner.bind(2, relative);
+    owner.bind(3, file.relative);
+    if (owner.next())
+        throw std::runtime_error("Two synced files use the same destination: " + std::string(relative));
+
+    if (!previous.relative.empty() && (previous.relative != relative || replace)) {
+        for (const auto* sql : {
+                 "UPDATE music_entries SET relative=?,mtime=0 WHERE source=? AND relative=?;",
+                 "UPDATE music_id_aliases SET relative=? WHERE source=? AND relative=?;",
+             }) {
+            auto move = index.query(sql);
+            move.bind(1, relative);
+            move.bind(2, folder.id);
+            move.bind(3, previous.relative);
+            move.write();
+        }
+    }
+    auto record = index.query(R"sql(
+        INSERT INTO music_sync_files(source,original,relative,revision,quality,digest) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(source,original) DO UPDATE SET relative=excluded.relative, revision=excluded.revision,
+            quality=excluded.quality, digest=excluded.digest;
+    )sql");
+    record.bind(1, folder.id);
+    record.bind(2, file.relative);
+    record.bind(3, relative);
+    record.bind(4, file.revision);
+    record.bind(5, folder.syncQuality);
+    record.bind(6, download.digest);
+    record.write();
+}
+std::string syncAudioStem(std::filesystem::path path)
+{
+    if (std::ranges::find(musicExtensions, lowercase(path.extension().string())) == musicExtensions.end())
+        return {};
+    return musicPathComparisonKey(path.replace_extension().generic_string());
+}
+
+using LocalSyncAudio = std::unordered_map<std::string, std::unordered_set<std::string>>;
+
+enum class SyncFileOutcome { Updated, Unchanged, Kept };
+
+SyncFileOutcome syncLibraryFile(MusicIndex& index, const MusicFolder& folder, const std::filesystem::path& root,
+                                const SyncSourceFile& file, const std::filesystem::path& scratch,
+                                LocalSyncAudio& localAudio, const std::string& stem, std::stop_token stop)
+{
+    const auto previous = previousSyncFile(index, folder.id, file.relative);
+    auto* copies = stem.empty() ? nullptr : &localAudio[stem];
+    if (copies && std::ranges::any_of(*copies, [&](const auto& path) { return path != previous.relative; }))
+        return SyncFileOutcome::Kept;
+
+    const auto oldPath = previous.relative.empty() ? std::filesystem::path{} : syncDestination(root, previous.relative);
+    const bool oldExists = !oldPath.empty() && std::filesystem::exists(oldPath);
+    const auto currentStamp = oldExists ? syncFileStamp(oldPath) : SyncFileStamp{};
+    const bool sameRevision = previous.revision == file.revision && previous.quality == folder.syncQuality;
+    if (sameRevision && oldExists && currentStamp == previous.stamp)
+        return SyncFileOutcome::Unchanged;
+
+    const auto oldDigest = oldExists ? syncFileDigest(oldPath, stop) : "";
+    if (sameRevision && oldExists && oldDigest == previous.digest) {
+        saveSyncStamp(index, folder.id, file.relative, currentStamp);
+        return SyncFileOutcome::Unchanged;
     }
 
-    struct IdentityTags {
-        std::string path, artist, album, albumArtist;
-    };
-    auto alias = index.query(writeSongAlias);
-    auto tags = index.query(R"sql(
-        UPDATE music_entries SET identity_artist=?, identity_album=?, identity_album_artist=? WHERE source=? AND relative=?;
-    )sql");
-    auto update = index.query("UPDATE music_sources SET id_namespace=? WHERE id=?;");
-    std::unordered_set<std::string> newIds;
-    for (const auto& folder : folders) {
-        const auto nameSpace = musicNamespace(folder.identifier);
-        std::vector<IdentityTags> uncached;
-        {
-            auto files = index.query("SELECT relative, identity_artist FROM music_entries WHERE source=?;");
-            files.bind(1, folder.id);
-            while (files.next()) {
-                verifyRunning(stop);
-                const auto relative = files.text(0);
-                const auto before = indexedSongId(folder, relative);
-                const auto after = musicSongId(nameSpace, relative);
-                if (!newIds.insert(after).second)
-                    throw std::runtime_error("Two files have the same song ID. Check for matching normalized paths.");
-                if (before != after)
-                    saveSongAlias(index, alias, before, folder.id, relative);
-                // Indexes created before namespaced IDs can lack the original tag names.
-                if (folder.enabled && files.text(1).empty()) {
-                    std::error_code error;
-                    const auto path = std::filesystem::path(folder.root) / relative;
-                    MediaFile file;
-                    if (std::filesystem::symlink_status(path, error).type() == std::filesystem::file_type::regular &&
-                        readMetadata(path, file, stop))
-                        uncached.push_back({relative, std::move(file.identityArtist), std::move(file.identityAlbum),
-                                            std::move(file.identityAlbumArtist)});
-                }
-                progress.checked.fetch_add(1, std::memory_order_release);
-            }
-        }
-        for (const auto& item : uncached) {
-            verifyRunning(stop);
-            tags.bind(1, item.artist);
-            tags.bind(2, item.album);
-            tags.bind(3, item.albumArtist);
-            tags.bind(4, folder.id);
-            tags.bind(5, item.path);
-            tags.write();
-        }
-        saveLibraryNamespace(index, update, folder.id, nameSpace);
+    const auto download = fetchSyncFile(folder, file, scratch, stop);
+    auto relativePath = std::filesystem::path(file.relative);
+    if (download.format == "m4a" && lowercase(relativePath.extension().string()) != ".m4a")
+        relativePath.replace_extension(".m4a");
+    const auto relative = relativePath.generic_string();
+    const auto target = syncDestination(root, relative);
+    const bool samePath = oldPath == target;
+    const auto targetDigest = samePath ? oldDigest :
+        std::filesystem::exists(target) ? syncFileDigest(target, stop) : "";
+    if ((!targetDigest.empty() && targetDigest != download.digest && (!samePath || targetDigest != previous.digest)) ||
+        (!samePath && !oldDigest.empty() && oldDigest != previous.digest))
+        throw std::runtime_error("Local file contents differ.");
+
+    const bool replace = targetDigest != download.digest;
+    verifyRunning(stop);
+    index.begin(stop);
+    saveSyncFile(index, folder, file, download, relative, previous, replace);
+    if (replace) {
+        std::filesystem::create_directories(target.parent_path());
+        std::filesystem::rename(scratch / "payload", target);
+        if (copies)
+            copies->insert(relative);
+    }
+    if (!samePath && oldExists) {
+        std::filesystem::remove(oldPath);
+        if (copies)
+            copies->erase(previous.relative);
+    }
+    saveSyncStamp(index, folder.id, file.relative, syncFileStamp(target));
+    index.exec("COMMIT;");
+    return replace || !samePath ? SyncFileOutcome::Updated : SyncFileOutcome::Unchanged;
+}
+
+struct SyncRemoval {
+    std::string original, relative, digest;
+};
+
+std::vector<SyncRemoval> missingFromServer(MusicIndex& index, const MusicFolder& folder,
+                                          const std::vector<SyncSourceFile>& files)
+{
+    std::unordered_set<std::string_view> originals;
+    std::unordered_set<std::string> audioStems;
+    originals.reserve(files.size());
+    for (const auto& file : files) {
+        originals.insert(file.relative);
+        if (auto stem = syncAudioStem(file.relative); !stem.empty())
+            audioStems.insert(std::move(stem));
+    }
+    auto rows = index.query("SELECT original,relative,digest FROM music_sync_files WHERE source=?;");
+    rows.bind(1, folder.id);
+    std::vector<SyncRemoval> missing;
+    while (rows.next()) {
+        auto original = rows.text(0);
+        if (!originals.contains(original) && !audioStems.contains(syncAudioStem(original)))
+            missing.push_back({std::move(original), rows.text(1), rows.text(2)});
+    }
+    return missing;
+}
+
+bool removeSyncedFile(MusicIndex& index, const MusicFolder& folder, const std::filesystem::path& root,
+                      const SyncRemoval& file, MusicSyncResult& result, std::stop_token stop)
+{
+    verifyRunning(stop);
+    const auto target = syncDestination(root, file.relative);
+    const bool exists = std::filesystem::exists(target);
+    if (exists && syncFileDigest(target, stop) != file.digest)
+        return false;
+    index.begin(stop);
+    bool indexed = false;
+    for (const auto* sql : {
+             "DELETE FROM music_entries WHERE source=? AND relative=?;",
+             "DELETE FROM music_id_aliases WHERE source=? AND relative=?;",
+             "DELETE FROM music_sync_files WHERE source=? AND relative=?;",
+         }) {
+        auto erase = index.query(sql);
+        erase.bind(1, folder.id);
+        erase.bind(2, file.relative);
+        erase.write();
+        if (std::string_view(sql).starts_with("DELETE FROM music_entries"))
+            indexed = index.changes() != 0;
     }
     verifyRunning(stop);
+    if (exists)
+        std::filesystem::remove(target);
     index.exec("COMMIT;");
+    if (indexed)
+        result.removedSongIds.push_back(indexedSongId(folder, file.original));
+    return true;
+}
+
+}
+
+MusicSyncResult syncMusicFolder(const std::filesystem::path& database, std::string_view library,
+                            MediaScanProgress& progress, std::stop_token stop)
+{
+    MusicIndex index(database, SQLITE_OPEN_READWRITE);
+    const auto folder = requireFolder(index.folders(), library);
+    if (!folder.enabled || folder.syncUrl.empty())
+        throw std::runtime_error("Sync requires an enabled library and a server URL.");
+    if (folder.syncQuality != 0 && folder.syncQuality != 192 && folder.syncQuality != 256)
+        throw std::runtime_error("Choose a supported sync quality.");
+    const auto root = canonicalMusicFolder(folder.root);
+    if (root != folder.root)
+        throw std::runtime_error("The library folder has moved. Relocate it before syncing.");
+    const SyncWorkspace scratch(root);
+    const auto manifest = fetchSyncManifest(folder, scratch.path, stop);
+    const auto& files = manifest.files;
+    LocalSyncAudio localAudio;
+    for (const auto& entry : collectMusic(root, stop)) {
+        const auto relative = entry.path().lexically_relative(root).generic_string();
+        localAudio[syncAudioStem(relative)].insert(relative);
+    }
+    verifyRunning(stop);
+    progress.total.store(files.size(), std::memory_order_relaxed);
+
+    MusicSyncResult result;
+    const auto recordError = [&](std::string_view path, const std::exception& error) {
+        index.rollback();
+        if (result.failed++ == 0)
+            result.firstError = std::string(path) + ": " + error.what();
+    };
+    std::unordered_set<std::string> songIds;
+    for (const auto& file : files) {
+        verifyRunning(stop);
+        try {
+            const auto stem = syncAudioStem(file.relative);
+            if (!stem.empty() && !songIds.insert(musicSongId(folder.idNamespace, file.relative)).second)
+                throw std::runtime_error("The server listed another file with the same song ID.");
+            switch (syncLibraryFile(index, folder, root, file, scratch.path, localAudio, stem, stop)) {
+                case SyncFileOutcome::Updated: ++result.updated; break;
+                case SyncFileOutcome::Unchanged: ++result.unchanged; break;
+                case SyncFileOutcome::Kept: ++result.kept; break;
+            }
+        } catch (const std::exception& error) {
+            verifyRunning(stop);
+            recordError(file.relative, error);
+        }
+        progress.checked.fetch_add(1, std::memory_order_release);
+    }
+    if (folder.syncRemoveDeleted && !missingFromServer(index, folder, files).empty()) {
+        if (!manifest.complete) {
+            result.removalsUnavailable = true;
+            return result;
+        }
+
+        // Refresh the listing after downloads so a file added back during a long sync stays on DeckDS.
+        SyncManifest latest;
+        try {
+            latest = fetchSyncManifest(folder, scratch.path, stop);
+        } catch (const std::exception& error) {
+            verifyRunning(stop);
+            recordError("Could not confirm removals", error);
+            return result;
+        }
+        if (!latest.complete) {
+            result.removalsUnavailable = true;
+            return result;
+        }
+        const auto missing = missingFromServer(index, folder, latest.files);
+        progress.total.store(files.size() + missing.size(), std::memory_order_relaxed);
+        for (const auto& file : missing) {
+            try {
+                if (removeSyncedFile(index, folder, root, file, result, stop))
+                    ++result.removed;
+                else
+                    ++result.retained;
+            } catch (const std::exception& error) {
+                verifyRunning(stop);
+                recordError(file.relative, error);
+            }
+            progress.checked.fetch_add(1, std::memory_order_release);
+        }
+    }
+    return result;
 }
 
 void deleteMusicFolder(const std::filesystem::path& database, std::string_view library,
@@ -1312,6 +1686,7 @@ void deleteMusicFolder(const std::filesystem::path& database, std::string_view l
     for (const auto* sql : {
              "DELETE FROM music_id_aliases WHERE source=?;",
              "DELETE FROM music_entries WHERE source=?;",
+             "DELETE FROM music_sync_files WHERE source=?;",
              "DELETE FROM music_namespaces WHERE source=?;",
              "DELETE FROM music_sources WHERE id=?;",
          }) {
@@ -1560,18 +1935,23 @@ void backupMusicIndex(const std::filesystem::path& database, const std::filesyst
     std::filesystem::copy_file(database, destination);
 }
 MusicIdAliases musicIdAliases(const std::filesystem::path&) { return {}; }
-void addMusicFolder(const std::filesystem::path&, const std::filesystem::path&, std::string_view, std::string_view, std::string_view) {}
-void renameMusicFolder(const std::filesystem::path&, std::string_view, std::string_view, std::optional<std::string_view>) {}
+void addMusicFolder(const std::filesystem::path&, const std::filesystem::path&, std::string_view, std::string_view, std::string_view, int, bool) {}
+MusicIdAliases renameMusicFolder(const std::filesystem::path&, std::string_view, std::string_view,
+                               std::optional<std::string_view>, std::optional<int>, std::optional<bool>,
+                               std::stop_token) { return {}; }
 void setMusicSyncUrl(const std::filesystem::path&, std::string_view, std::string_view) {}
 void setMusicFolderEnabled(const std::filesystem::path&, std::string_view, bool) {}
 void deleteMusicFolder(const std::filesystem::path&, std::string_view, const std::filesystem::path&, std::stop_token) {}
+MusicSyncResult syncMusicFolder(const std::filesystem::path&, std::string_view, MediaScanProgress&, std::stop_token)
+{
+    throw std::runtime_error("Library sync is unavailable.");
+}
 MediaLibrary scanMusic(MediaScanProgress&, std::stop_token, const std::filesystem::path&) { return {}; }
 std::vector<std::string> removeMissingMusic(std::span<const MusicPath>, std::stop_token, const std::filesystem::path&) { return {}; }
 MusicRelocation previewMusicRelocation(const std::filesystem::path&, std::string_view, std::string_view, std::stop_token,
                                        const std::optional<MusicLibrarySettings>&)
 { return {}; }
 void relocateMusicLibrary(const std::filesystem::path&, const MusicRelocation&, const std::filesystem::path&, std::stop_token) {}
-void rekeyMusicIndex(const std::filesystem::path&, const std::filesystem::path&, MediaScanProgress&, std::stop_token) {}
 std::vector<uint8_t> readEmbeddedArtwork(std::string_view, size_t, std::stop_token) { return {}; }
 struct MediaDecoder::Impl {};
 MediaDecoder::MediaDecoder(std::string_view, double, int, std::stop_token, std::span<const uint8_t>) {}

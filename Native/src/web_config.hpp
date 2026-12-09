@@ -71,10 +71,10 @@ struct WebConfigState {
         std::vector<MusicFolder> folders;
         Cache cache;
         std::optional<Preview> preview;
-        std::optional<Scan> rekey;
+        std::optional<Scan> sync;
         std::string message, error, backup;
         uint64_t revision = 0;
-        bool supported = false, busy = false;
+        bool supported = false, busy = false, syncSupported = false;
     };
     std::string folder, track, artist, message;
     size_t tracks = 0, missing = 0;
@@ -142,7 +142,7 @@ struct WebConfigCommand {
     enum class Type {
         QuickScan, FullScan, KeepMissing, RemoveMissing, Setting, Playback, OtaUrl, LibraryCachePath,
         WifiScan, WifiConnect, WifiConnectManual, BluetoothRefreshPaired, BluetoothScan, BluetoothConnect, BluetoothForget,
-        LibraryAdd, LibraryRename, LibrarySyncUrl, LibrarySetEnabled, LibraryDelete, LibraryRekey, LibraryPreviewRelocate, LibraryApply
+        LibraryAdd, LibraryRename, LibrarySync, LibrarySyncUrl, LibrarySetEnabled, LibraryDelete, LibraryPreviewRelocate, LibraryApply
     } type;
     uint64_t review = 0;
     WebSetting setting = WebSetting::Theme;

@@ -22,7 +22,14 @@ public:
         Uint64 started = SDL_GetTicks();
 
         void draw(Draw& draw, Rect area, Size titleSize, Size percentSize) const;
-        void drawStatus(Draw& draw, Rect area) const;
+    };
+    struct MusicSync {
+        size_t checked = 0, total = 0;
+        Uint64 started = SDL_GetTicks();
+    };
+    struct SyncLibrary {
+        std::string id, name;
+        bool operator==(const SyncLibrary&) const = default;
     };
     Theme theme = Theme::Obsidian;
     std::array<int, 3> themeAccents{0, 0, 0};
@@ -35,10 +42,13 @@ public:
     static constexpr char noMediaFile[] = "No media file";
     std::string mediaStatus;
     std::optional<MusicScan> musicScan;
+    std::optional<MusicSync> musicSync;
+    std::optional<std::string> musicSyncRequested;
     std::optional<MusicScanMode> musicRescanRequested;
     std::optional<bool> musicMissingDecision;
     bool musicFolderSelected = false, musicFolderRequested = false;
     bool enabledMusicFolders = false;
+    bool libraryActionsBusy = false;
     Player player;
     bool lid = false;
     bool showKeys = false;
@@ -71,7 +81,9 @@ public:
     void saveSettings(std::ostream& settings) const;
     void useMediaLibrary(MediaLibrary library);
     bool musicRemovalPending() const { return missingFileCount != 0; }
-    bool canScanMusic() const { return enabledMusicFolders && !musicScan && !musicRemovalPending(); }
+    bool canScanMusic() const { return enabledMusicFolders && !libraryActionsBusy && !musicScan &&
+                                       !musicSync && !musicRemovalPending(); }
+    void setSyncLibraries(std::vector<SyncLibrary> libraries);
     size_t missingMusicFiles() const { return missingFileCount; }
     uint64_t missingMusicReview() const { return missingReview; }
     bool removingMusicFiles() const { return removingMissingFiles; }
@@ -95,10 +107,13 @@ private:
     enum class Action {
         None, Tab, TabStep, Settings, Context, Scrub, Previous, Play, Next, Star, Volume, Mute, Output,
         Stage, Shuffle, Repeat, Album, ClearSearch, Search, Grid, Order, NewPlaylist, CreatePlaylist,
-        ListPlay, ListShuffle, Row, RowMenu, Back, Rail, SettingsRail, OutputRail, Option, Key,
+        ListPlay, ListShuffle, Row, RowMenu, Back, Rail, SettingsRail, SheetRail, Option, Key,
         DetailQueue, Brightness, BluetoothUnpair
     };
-    enum class Sheet { None, Settings, Track, Info, Order, Output, Playlist, MissingFiles };
+    enum class Sheet { None, Settings, Track, Info, Order, Output, Playlist, MissingFiles, LibrarySync };
+    std::vector<SyncLibrary> syncLibraries;
+    bool canSyncMusic() const { return canScanMusic() && !syncLibraries.empty(); }
+    bool scrollableSheet() const { return sheet == Sheet::Info || sheet == Sheet::Output || sheet == Sheet::LibrarySync; }
     enum class TabContent { Ready, ShowTabs, PrepareList };
     enum class Input { None, Search, Playlist };
     enum class QueuePart { None, Played, Current, UpNext, EmptyUpNext };
@@ -348,7 +363,7 @@ private:
     void keepSettingsVisible();
     void scrubRail(float y);
     void scrubSettingsRail(float y);
-    void scrubOutputRail(float y);
+    void scrubSheetRail(float y);
     void scrubPosition(Action action, float x);
     OutputVolume::Level volumeState() const;
     void setVolume(int value);

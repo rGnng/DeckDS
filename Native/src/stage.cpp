@@ -476,11 +476,10 @@ void drawTopChrome(Draw& d, const Player& player, float titleOpacity, std::strin
     const float connectionX = batX - gap - iconDim;
     const float bluetoothX = connectionX - gap - iconDim;
     const float syncX = bluetoothX - gap - iconDim;
-    const float rightIcons = syncPhase ? syncX : bluetoothX;
-    const float starX = rightIcons - gap - iconDim;
+    const float starX = syncX - gap - iconDim;
     if (track) {
         const bool starred = player.stars[player.current];
-        const float formatRight = (starred ? starX : rightIcons) - gap;
+        const float formatRight = (starred ? starX : syncX) - gap;
         const auto codec = track->format.substr(0, track->format.find(' '));
         d.label(codec, {formatX, 0, formatRight - formatX, 62},
                 statusSize, p.dim, Face::Mono, Align::Left, false, true, statusWeight);

@@ -91,6 +91,17 @@ void Player::refreshMediaLibrary(MediaLibrary library)
     ++catalogRevision;
 }
 
+void Player::remapSongIds(const MusicIdAliases& renamed)
+{
+    for (auto& file : mediaFiles) {
+        const auto found = renamed.find(file.id);
+        if (found != renamed.end())
+            file.id = found->second;
+    }
+    rebuildMediaTracks();
+    ++catalogRevision;
+}
+
 std::vector<int> Player::removeMediaTracks(std::span<const std::string> ids)
 {
     const std::unordered_set<std::string_view> removed(ids.begin(), ids.end());

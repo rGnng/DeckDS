@@ -40,7 +40,7 @@ bool validOtaUrl(std::string_view url)
 
 bool validLibrarySyncUrl(std::string_view url)
 {
-    return url.empty() || !networkUrlScheme(url).empty();
+    return validOtaUrl(url) && url.find_first_of("?#") == std::string_view::npos;
 }
 
 bool validLibraryCachePath(std::string_view path)
@@ -228,6 +228,7 @@ void writeConnectivity(std::ostream& output, const WebConfigState& state)
     const auto& library = state.libraryConfig;
     const auto& cache = library.cache;
     output << "\"supported\":" << library.supported << ",\"busy\":" << library.busy
+           << ",\"syncSupported\":" << library.syncSupported
            << ",\"revision\":" << library.revision << ",\"message\":" << jsonString(library.message)
            << ",\"error\":" << jsonString(library.error) << ",\"backup\":" << jsonString(library.backup)
            << ",\"cache\":{\"path\":" << jsonString(cache.path) << ",\"defaultPath\":" << jsonString(cache.defaultPath)
@@ -237,7 +238,8 @@ void writeConnectivity(std::ostream& output, const WebConfigState& state)
     writeArray(output, library.folders, [&](const auto& folder) {
         output << "{\"id\":" << jsonString(folder.id) << ",\"root\":" << jsonString(folder.root)
                << ",\"identifier\":" << jsonString(folder.identifier) << ",\"namespace\":" << jsonString(folder.idNamespace)
-               << ",\"syncUrl\":" << jsonString(folder.syncUrl) << ",\"enabled\":" << folder.enabled << '}';
+               << ",\"syncUrl\":" << jsonString(folder.syncUrl) << ",\"syncQuality\":" << folder.syncQuality
+               << ",\"syncRemoveDeleted\":" << folder.syncRemoveDeleted << ",\"enabled\":" << folder.enabled << '}';
     });
     output << ",\"preview\":";
     if (library.preview) {
@@ -250,8 +252,8 @@ void writeConnectivity(std::ostream& output, const WebConfigState& state)
     } else {
         output << "null";
     }
-    if (library.rekey)
-        output << ",\"rekey\":{\"checked\":" << library.rekey->checked << ",\"total\":" << library.rekey->total << '}';
+    if (library.sync)
+        output << ",\"sync\":{\"checked\":" << library.sync->checked << ",\"total\":" << library.sync->total << '}';
     output << '}';
 }
 
@@ -507,25 +509,24 @@ struct WebConfig::Server {
             return errorResponse(connection, 503, "Library configuration is unavailable.");
         if (libraryBusy || std::ranges::any_of(commands, [](const auto& command) {
                 return command.type == Type::LibraryAdd || command.type == Type::LibraryRename || command.type == Type::LibrarySyncUrl ||
-                       command.type == Type::LibrarySetEnabled || command.type == Type::LibraryDelete ||
-                       command.type == Type::LibraryRekey || command.type == Type::LibraryPreviewRelocate ||
+                       command.type == Type::LibrarySetEnabled || command.type == Type::LibraryDelete || command.type == Type::LibrarySync ||
+                       command.type == Type::LibraryPreviewRelocate ||
                        command.type == Type::LibraryApply;
             }))
             return errorResponse(connection, 409, "Wait for the current library operation to finish.");
 
-        WebConfigCommand command{Type::LibraryRekey};
-        if (action == "rekey" && body.empty()) {
-            // ReKey applies to all configured libraries.
-        } else if (action == "apply") {
+        WebConfigCommand command{Type::LibraryApply};
+        if (action == "apply") {
             const auto token = number<uint64_t>(body);
             if (!token || *token == 0)
                 return errorResponse(connection, 400, "Open a library preview first.");
             command.type = Type::LibraryApply;
             command.review = *token;
-        } else if (action == "enable" || action == "disable" || action == "delete") {
+        } else if (action == "enable" || action == "disable" || action == "delete" || action == "sync") {
             if (body.empty() || std::ranges::any_of(body, [](unsigned char ch) { return ch <= 32 || ch == 127; }))
                 return errorResponse(connection, 400, "Choose a library.");
-            command.type = action == "delete" ? Type::LibraryDelete : Type::LibrarySetEnabled;
+            command.type = action == "sync" ? Type::LibrarySync :
+                           action == "delete" ? Type::LibraryDelete : Type::LibrarySetEnabled;
             command.target = body;
             command.value = action == "enable";
         } else if (action == "add" || action == "rename" || action == "relocate-preview" || action == "sync-url") {
@@ -546,11 +547,28 @@ struct WebConfig::Server {
                     identifier = url.substr(0, urlDivider);
                     url.remove_prefix(urlDivider + 1);
                 }
+                std::optional<int> quality;
+                std::optional<bool> removeDeleted;
+                if (const auto qualityDivider = url.find('\n'); qualityDivider != std::string_view::npos) {
+                    auto options = url.substr(qualityDivider + 1);
+                    const auto removalDivider = options.find('\n');
+                    if (removalDivider != std::string_view::npos) {
+                        const auto flag = options.substr(removalDivider + 1);
+                        if (flag != "0" && flag != "1")
+                            return errorResponse(connection, 400, "Choose whether to remove deleted files.");
+                        removeDeleted = flag == "1";
+                        options = options.substr(0, removalDivider);
+                    }
+                    quality = number<int>(options);
+                    if (!quality || (*quality != 0 && *quality != 192 && *quality != 256))
+                        return errorResponse(connection, 400, "Choose a supported sync quality.");
+                    url = url.substr(0, qualityDivider);
+                }
                 if (!validLibrarySyncUrl(url))
                     return errorResponse(connection, 400, "Enter a URL with a server address.");
                 if (std::ranges::any_of(identifier, control))
                     return errorResponse(connection, 400, "Enter a valid folder or library identifier.");
-                command.librarySettings = MusicLibrarySettings{std::string(identifier), std::string(url)};
+                command.librarySettings = MusicLibrarySettings{std::string(identifier), std::string(url), quality, removeDeleted};
             }
             if (std::ranges::any_of(value, control) || std::ranges::any_of(body.substr(0, divider), control))
                 return errorResponse(connection, 400, "Enter a valid folder or library identifier.");

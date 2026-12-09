@@ -25,10 +25,14 @@ struct MediaFile {
     bool disabled = false, positionTagsChecked = false;
 };
 
+inline constexpr int defaultMusicSyncQuality = 256;
+
 struct MusicFolder {
     std::string id, root, originalRoot, identifier, idNamespace;
     std::string syncUrl{};
     bool enabled = true;
+    int syncQuality = defaultMusicSyncQuality;
+    bool syncRemoveDeleted = true;
     bool operator==(const MusicFolder&) const = default;
 };
 
@@ -48,6 +52,8 @@ struct MediaLibrary {
 
 struct MusicLibrarySettings {
     std::string identifier, syncUrl;
+    std::optional<int> syncQuality{};
+    std::optional<bool> syncRemoveDeleted{};
     bool operator==(const MusicLibrarySettings&) const = default;
 };
 
@@ -75,9 +81,19 @@ MediaLibrary loadMusicIndex(const std::filesystem::path& database);
 void backupMusicIndex(const std::filesystem::path& database, const std::filesystem::path& destination);
 MusicIdAliases musicIdAliases(const std::filesystem::path& database);
 void addMusicFolder(const std::filesystem::path& database, const std::filesystem::path& root, std::string_view identifier,
-                    std::string_view previousSyncUrl = {}, std::string_view syncUrl = {});
-void renameMusicFolder(const std::filesystem::path& database, std::string_view library, std::string_view identifier,
-                       std::optional<std::string_view> syncUrl = std::nullopt);
+                    std::string_view previousSyncUrl = {}, std::string_view syncUrl = {}, int syncQuality = defaultMusicSyncQuality,
+                    bool syncRemoveDeleted = true);
+MusicIdAliases renameMusicFolder(const std::filesystem::path& database, std::string_view library, std::string_view identifier,
+                       std::optional<std::string_view> syncUrl = std::nullopt, std::optional<int> syncQuality = std::nullopt,
+                       std::optional<bool> syncRemoveDeleted = std::nullopt, std::stop_token stop = {});
+struct MusicSyncResult {
+    size_t updated = 0, unchanged = 0, kept = 0, removed = 0, retained = 0, failed = 0;
+    bool removalsUnavailable = false;
+    std::vector<std::string> removedSongIds;
+    std::string firstError;
+};
+MusicSyncResult syncMusicFolder(const std::filesystem::path& database, std::string_view library,
+                            MediaScanProgress& progress, std::stop_token stop);
 void setMusicSyncUrl(const std::filesystem::path& database, std::string_view library, std::string_view url);
 void setMusicFolderEnabled(const std::filesystem::path& database, std::string_view library, bool enabled);
 void deleteMusicFolder(const std::filesystem::path& database, std::string_view library,
@@ -90,8 +106,6 @@ MusicRelocation previewMusicRelocation(const std::filesystem::path& database, st
                                        const std::optional<MusicLibrarySettings>& settings = std::nullopt);
 void relocateMusicLibrary(const std::filesystem::path& database, const MusicRelocation& plan,
                           const std::filesystem::path& backup, std::stop_token stop);
-void rekeyMusicIndex(const std::filesystem::path& database, const std::filesystem::path& backup,
-                     MediaScanProgress& progress, std::stop_token stop);
 
 using MediaWaveform = std::array<float, 160>;
 struct WaveformSource { std::string_view key, path; };

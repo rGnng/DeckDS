@@ -49,7 +49,6 @@ const libraryEditor = {
   list: byId("library-folders"),
   pending: false,
 };
-const rekeyDialog = byId("library-rekey-dialog");
 const numbers = new Intl.NumberFormat();
 let current = null;
 let libraryAction = false;
@@ -547,8 +546,16 @@ byId("bluetooth-close").addEventListener("click", () => bluetoothDialog.close())
 bluetoothDialog.addEventListener("close", showConnectivity);
 
 function libraryFolderRow(folder) {
-  const sync = deviceButton("Sync", folder.identifier, null);
-  sync.setAttribute("data-unavailable", "");
+  const sync = deviceButton("Sync", folder.identifier, async () => {
+    try {
+      await runLibraryAction("sync", folder.id);
+    } catch (error) {
+      libraryError = error.message;
+      showLibraryConfig();
+    }
+  });
+  if (!folder.enabled || !folder.syncUrl || !current?.libraryConfig?.syncSupported)
+    sync.setAttribute("data-unavailable", "");
   const row = deviceRow({ name: folder.identifier }, folder.root, [
     deviceButton("Edit", folder.identifier, () => editLibraryFolder("rename", folder)),
     sync,
@@ -588,8 +595,6 @@ function showLibraryConfig() {
   const busy = !state?.supported || state.busy || libraryEditor.pending || libraryAction;
   const folders = state?.folders;
   byId("library-add").disabled = busy;
-  byId("library-rekey").disabled = busy || !folders?.length;
-  byId("library-rekey-confirm").disabled = busy || !folders?.length;
   byId("library-edit-save").disabled = busy;
   const edited = editedLibrary();
   const disabled = edited?.enabled === false;
@@ -597,7 +602,7 @@ function showLibraryConfig() {
   byId("library-toggle").disabled = busy || !edited;
   byId("library-delete").disabled = byId("library-delete-confirm").disabled = busy || !disabled;
   byId("library-apply").disabled = busy || !state?.preview || state.preview.token !== libraryEditor.token;
-  for (const id of ["library-edit-back", "library-preview-back", "library-rekey-cancel", "library-delete-back"])
+  for (const id of ["library-edit-back", "library-preview-back", "library-delete-back"])
     byId(id).disabled = libraryEditor.pending;
   showDeviceList(libraryEditor, folders, libraryFolderRow, busy);
   if (folders) {
@@ -607,7 +612,7 @@ function showLibraryConfig() {
   scanButtons.forEach((button) => { button.disabled = libraryAction || libraryEditor.pending || !current?.canScan; });
   if (!current) return;
 
-  const progress = state?.rekey || current.scan;
+  const progress = state?.sync || current.scan;
   const error = !progress && (libraryEditor.error || libraryError || state?.error);
   const tracks = byId("tracks");
   tracks.textContent = `Ready, ${numbers.format(current.tracks)} ${current.tracks === 1 ? "track" : "tracks"}`;
@@ -618,12 +623,12 @@ function showLibraryConfig() {
   feedback.classList.toggle("text-danger", Boolean(error));
   if (progress) {
     const { checked, total, full } = progress;
-    const action = state?.rekey ? "ReKey" : full ? "Full Scan" : "Quick Scan";
+    const action = state?.sync ? "Sync" : full ? "Full Scan" : "Quick Scan";
     const percent = total ? Math.min(99, Math.floor(100 * checked / total)) : 0;
     byId("percent").textContent = `${percent}%`;
     byId("bar").value = percent;
     byId("bar").setAttribute("aria-label", `${action} progress`);
-    byId("bar").setAttribute("aria-valuetext", total ? `${numbers.format(checked)} of ${numbers.format(total)} tracks` : "Preparing");
+    byId("bar").setAttribute("aria-valuetext", total ? `${numbers.format(checked)} of ${numbers.format(total)} ${state?.sync ? "files" : "tracks"}` : "Preparing");
     showText("library-message", "");
   } else if (!libraryAction) {
     const message = error || state?.message || current.message || "";
@@ -656,6 +661,8 @@ function editLibraryFolder(action, folder) {
   identifier.value = folder?.identifier || "";
   identifier.required = !add;
   syncUrl.value = folder?.syncUrl || "";
+  byId("library-sync-quality").value = String(folder?.syncQuality ?? 256);
+  byId("library-sync-remove-deleted").checked = folder?.syncRemoveDeleted !== false;
   byId("library-relocate-path").value = "";
   byId("library-edit-message").textContent = "";
   byId("library-edit-save").textContent = add ? "Add" : "Save";
@@ -664,7 +671,7 @@ function editLibraryFolder(action, folder) {
   (add ? path : identifier).focus();
 }
 
-async function runLibraryAction(action, body = "", onAccepted) {
+async function runLibraryAction(action, body = "") {
   if (libraryEditor.pending || libraryAction || !current?.libraryConfig?.supported || current.libraryConfig.busy)
     throw new Error("Wait for the current library operation to finish.");
   const { revision } = current.libraryConfig;
@@ -673,7 +680,6 @@ async function runLibraryAction(action, body = "", onAccepted) {
   showLibraryConfig();
   try {
     await request(`/api/library/manage/${action}`, body);
-    onAccepted?.();
     let inactivePolls = 0;
     while (inactivePolls < 10) {
       const { libraryConfig: result } = await refresh();
@@ -751,27 +757,8 @@ byId("library-delete-confirm").addEventListener("click", async () => {
     showText("library-delete-message", error.message);
   }
 });
-for (const dialog of [libraryEditor.dialog, rekeyDialog]) {
-  dialog.addEventListener("cancel", (event) => {
-    if (libraryEditor.pending) event.preventDefault();
-  });
-}
-byId("library-rekey").addEventListener("click", () => {
-  showText("library-rekey-error", "");
-  rekeyDialog.showModal();
-});
-byId("library-rekey-cancel").addEventListener("click", () => rekeyDialog.close());
-byId("library-rekey-confirm").addEventListener("click", async () => {
-  showText("library-rekey-error", "");
-  try {
-    await runLibraryAction("rekey", "", () => rekeyDialog.close());
-  } catch (error) {
-    if (rekeyDialog.open) showText("library-rekey-error", error.message);
-    else {
-      libraryEditor.error = error.message;
-      showLibraryConfig();
-    }
-  }
+libraryEditor.dialog.addEventListener("cancel", (event) => {
+  if (libraryEditor.pending) event.preventDefault();
 });
 byId("library-edit-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -781,13 +768,14 @@ byId("library-edit-form").addEventListener("submit", async (event) => {
   const relocate = !add && destination.trim() !== "";
   const values = [add ? byId("library-path").value : folder.id];
   showText("library-edit-message", "");
-  const url = networkUrl(byId("library-sync-url").value);
-  if (url === null) {
+  const url = networkUrl(byId("library-sync-url").value, true);
+  if (url === null || /[?#]/.test(url)) {
     showText("library-edit-message", "Enter a Sync URL with a server address.");
     return;
   }
   if (relocate) values.push(destination);
-  values.push(byId("library-identifier").value, url);
+  values.push(byId("library-identifier").value, url, byId("library-sync-quality").value,
+    byId("library-sync-remove-deleted").checked ? "1" : "0");
   try {
     const result = await runLibraryAction(relocate ? "relocate-preview" : action, values.join("\n"));
     if (relocate) showRelocationPreview(result);

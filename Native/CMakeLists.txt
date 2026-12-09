@@ -31,7 +31,7 @@ configure_file("${NATIVE_ASSETS}/design_assets.inc.in" "${ASSET_HEADER}" @ONLY)
 
 add_executable(DeckDS MACOSX_BUNDLE
     src/main.cpp src/config_directory.cpp src/studio.cpp src/player.cpp src/draw.cpp src/stage.cpp src/deck_ui.cpp src/settings.cpp
-    src/backlight.cpp src/bluetooth.cpp src/media.cpp src/media_playback.cpp src/media_visuals.cpp src/output_volume.cpp
+    src/backlight.cpp src/bluetooth.cpp src/library_sync.cpp src/media.cpp src/media_playback.cpp src/media_visuals.cpp src/output_volume.cpp
     src/web_config.cpp src/mpris.cpp src/startup.cpp
     "${ASSET_HEADER}"
 )

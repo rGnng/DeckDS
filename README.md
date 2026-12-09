@@ -37,10 +37,9 @@ Queue shows Played and Up Next with the current song between them. Opening Queue
 
 ## Local music library
 
-DeckDS opens the combined catalog from `conf/library.sqlite`, then checks the configured folders in the background. Source files are read-only. The combined library keeps its saved playback position, queue, history, favorites, and playlists across restarts.
+DeckDS opens the combined catalog from `conf/library.sqlite`, then checks the configured folders in the background. Library scans read audio files without modifying them. The combined library keeps its saved playback position, queue, history, favorites, and playlists across restarts.
 
-Under **Deck Settings → Music Library**, **Quick Scan** and **Full Scan** read tags for new files and reuse indexed metadata when both file size and modification time match. The preview’s **Rescan** button runs a quick scan. If a scan finds missing files, **Keep** leaves them in the index and marks them in Get Info. **Remove** drops the missing entries from the index.
-The **Sync** control is reserved for a later update.
+Under **Deck Settings → Library**, **Quick Scan** and **Full Scan** read tags for new files and reuse indexed metadata when both file size and modification time match. The preview’s **Rescan** button runs a quick scan. If a scan finds missing files, **Keep** leaves them in the index and marks them in Get Info. **Remove** drops the missing entries from the index. **Sync** starts the configured library or opens a picker if several enabled libraries have a Sync URL. The top status bar shows the sync icon during transfers, and DeckDS runs a Quick Scan after each completed sync.
 
 DeckDS reads, decodes, and resizes visible embedded or folder covers in the background. Artwork thumbnails share one compressed 256 × 256 file per source. The Deck waveform uses fixed-scale RMS and caches the previous track and first Up Next waveform in the background. Set the folder for artwork and waveforms under **Library → Cache path** in Web Config.
 
@@ -56,13 +55,15 @@ When forwarding port 8080 to a different local port, set `DECKDS_WEB_FORWARD_POR
 
 The browser shows the active library, scan progress, and Now Playing. The Now Playing controls operate the DeckDS player, including previous and next track, play and pause, seeking, volume, and mute. Scans and missing-file decisions share the same state with the SDL3 app. Theme, accent color, brightness, clock format, SFX, SFX volume, SFX output, and lid behavior apply live. nibOS owns brightness in kiosk mode. The preview settings file stores the other controls and the desktop brightness level.
 
-Set each library’s **Sync URL** when adding or editing the library. Saving an empty field in **Edit** clears that library’s URL.
+Set **Sync URL** and **Sync Quality** in the library’s **Add** or **Edit** dialog. New libraries default to **AAC 256 kbps**. Use the server address, such as `http://192.168.1.20:8768/`, and match its namespace to the one shown in DeckDS. DeckDS finds the sync endpoint automatically. Press **Sync** in the library row to pull files. Saving an empty URL disables sync for that library. DeckDS uses `curl` for transfers.
 
-**Library** lists music folders and their current ID namespaces. Use **Add** to add a folder and **Edit** to update its settings. Fill in **Relocate to** in **Edit** to preview matches by full relative path and review unmatched files before moving. Confirm **ReKey** to back up the index and playback settings, recalculate Tracks-compatible song, album, and artist IDs, and update namespaces from the current identifiers.
+**Original** copies the source bytes. **AAC 192 kbps** and **AAC 256 kbps** ask the Mac to encode supported tracks whose source bitrate exceeds the selected rate. Tracks at or below the selected rate are copied as-is. In an existing folder, Sync keeps local audio when the relative folder and filename stem match, even if the extension differs. DeckDS can replace a copy it previously synced when you change quality. If a file fails to sync, DeckDS reports it and continues with the other files. Song IDs use the original relative paths, so switching from MP3 or FLAC to AAC preserves queue and playlist references. **Remove synced files deleted from the server** is checked by default in each library’s sync settings. It removes previously synced copies after the server confirms a complete listing. Files added directly to the handheld and locally edited copies are kept.
+
+**Library** lists music folders and their current ID namespaces. Use **Add** to add a folder and **Edit** to update its settings. Saving a changed identifier updates that library’s namespace and song IDs immediately. Queue, history, playlists, and stars follow the change during playback. Album and artist IDs still derive from the tags. Fill in **Relocate to** in **Edit** to preview matches by full relative path and review unmatched files before moving.
 
 Use **Disable** in **Edit** to take a library out of browsing, scanning, and playback. **Delete** is available for disabled libraries. After confirmation, DeckDS backs up the index and playback settings, then removes the library’s indexed tracks and their playlist references. Audio files stay on disk.
 
-See [Library namespaces, UUIDs, and ReKey](docs/library-identity.md) for the ID formulas, database writes, and upgrade behavior.
+See [Library namespaces and UUIDs](docs/library-identity.md) for the ID formulas, database writes, and upgrade behavior.
 
 **Connectivity** scans for visible open and WPA Personal Wi-Fi networks and joins them through NetworkManager on Linux or CoreWLAN on macOS. **Manual** joins a network by SSID and password. Linux requires GIO at build time and a NetworkManager-managed adapter at runtime. **Bluetooth Audio** discovers, pairs, connects, and forgets devices through the same BlueZ controller as the Deck on Linux. The macOS preview uses demo Bluetooth devices.
 

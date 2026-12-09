@@ -83,8 +83,6 @@
               <div class="library-title-actions d-flex gap-1">
                 <button id="library-add" class="btn btn-sm btn-outline-secondary" type="button"
                         aria-haspopup="dialog" disabled>Add</button>
-                <button id="library-rekey" class="btn btn-sm btn-outline-secondary" type="button"
-                        aria-haspopup="dialog" disabled>ReKey</button>
               </div>
             </div>
             <ul id="library-folders" class="device-list list-unstyled mt-1 mb-2" aria-label="Libraries" hidden></ul>
@@ -208,17 +206,6 @@
       </section>
     </div>
   </main>
-  <dialog id="library-rekey-dialog" aria-labelledby="library-rekey-heading" aria-describedby="library-rekey-description">
-    <div class="p-3 p-sm-4">
-      <h2 id="library-rekey-heading" class="h5 mb-2">ReKey Database?</h2>
-      <p id="library-rekey-description" class="small mb-2">Recalculate song, album, and artist IDs for every library. DeckDS backs up the database and carries over playlists, favorites, and playback history.</p>
-      <p id="library-rekey-error" class="library-feedback small text-danger text-truncate mb-0" role="alert"></p>
-      <div class="d-flex justify-content-end gap-2 mt-2">
-        <button id="library-rekey-cancel" type="button" class="btn btn-outline-secondary" autofocus>Cancel</button>
-        <button id="library-rekey-confirm" type="button" class="btn btn-outline-danger">ReKey</button>
-      </div>
-    </div>
-  </dialog>
   <dialog id="library-dialog" aria-labelledby="library-edit-heading">
     <form id="library-edit-form" class="p-3 p-sm-4" hidden>
       <h2 id="library-edit-heading" class="h5 mb-3"></h2>
@@ -232,7 +219,19 @@
       </div>
       <div class="mb-2">
         <label class="form-label" for="library-sync-url">Sync URL</label>
-        <input id="library-sync-url" class="form-control" type="url" maxlength="2048" autocomplete="url" spellcheck="false">
+        <input id="library-sync-url" class="form-control" type="url" maxlength="2048" placeholder="http://ip:port/" autocomplete="url" spellcheck="false">
+      </div>
+      <div class="mb-2">
+        <label class="form-label" for="library-sync-quality">Sync Quality</label>
+        <select id="library-sync-quality" class="form-select">
+          <option value="0">Original</option>
+          <option value="192">AAC 192 kbps</option>
+          <option value="256" selected>AAC 256 kbps</option>
+        </select>
+      </div>
+      <div class="form-check mb-2">
+        <input id="library-sync-remove-deleted" class="form-check-input" type="checkbox" checked>
+        <label for="library-sync-remove-deleted" class="form-check-label">Remove synced files deleted from the server</label>
       </div>
       <div id="library-relocate-field" hidden>
         <label class="form-label" for="library-relocate-path">Relocate to</label>

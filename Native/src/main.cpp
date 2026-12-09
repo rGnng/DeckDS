@@ -1,4 +1,5 @@
 #include "config_directory.hpp"
+#include "library_sync.hpp"
 #include "studio.hpp"
 #include "mpris.hpp"
 #include "startup.hpp"
@@ -614,8 +615,9 @@ struct LibraryConfigResult {
     std::vector<MusicFolder> folders;
     std::optional<MusicRelocation> relocation{};
     std::optional<MediaLibrary> catalog{};
-    MusicIdAliases aliases{};
-    std::string backup, message;
+    MusicIdAliases aliases{}, renamedSongIds{};
+    std::string backup, message, error;
+    std::vector<std::string> removedSongIds;
     bool rescan = false;
 };
 
@@ -796,11 +798,20 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
     libraryConfig.cache = loadMediaCache(cacheFile, preferences);
     applyMediaCachePath(libraryConfig.cache);
     libraryConfig.supported = !bluetoothDemo && mediaSupported() && !database.empty();
+    libraryConfig.syncSupported = libraryConfig.supported && librarySyncSupported();
     const auto setFolders = [&](std::vector<MusicFolder> folders) {
         libraryConfig.folders = std::move(folders);
         app.musicFolderSelected = !libraryConfig.folders.empty();
         app.enabledMusicFolders = std::ranges::any_of(libraryConfig.folders, &MusicFolder::enabled);
         musicPath = app.musicFolderSelected ? libraryConfig.folders.front().root : "";
+        std::vector<DeckUi::SyncLibrary> syncLibraries;
+        if (libraryConfig.syncSupported) {
+            for (const auto& folder : libraryConfig.folders) {
+                if (folder.enabled && !folder.syncUrl.empty())
+                    syncLibraries.push_back({folder.id, folder.identifier});
+            }
+        }
+        app.setSyncLibraries(std::move(syncLibraries));
     };
     const auto settingsSnapshot = [&] {
         std::ostringstream settings;
@@ -827,13 +838,12 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         loadClockSettings(configFile("clock.conf"), app);
         return false;
     };
-    MediaScanProgress scanProgress, rekeyProgress;
+    MediaScanProgress scanProgress, syncProgress;
     std::future<MediaLibrary> musicScan;
     std::future<std::vector<std::string>> missingCleanup;
     std::future<LibraryConfigResult> libraryJob;
     std::vector<MusicPath> pendingMissingPaths;
     std::optional<MusicRelocation> relocationPreview;
-    bool rekeying = false;
     uint64_t nextPreviewToken = 0;
     std::string libraryMessage;
     std::jthread scanThread;
@@ -936,8 +946,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         const auto type = command.type;
         const auto target = command.target;
         const auto text = command.url;
-        if (type == Type::LibraryApply || type == Type::LibraryRekey || type == Type::LibraryDelete) {
-            const bool rekey = type == Type::LibraryRekey;
+        if (type == Type::LibraryApply || type == Type::LibraryDelete) {
             const bool deleting = type == Type::LibraryDelete;
             if (type == Type::LibraryApply && (!relocationPreview || !libraryConfig.preview || libraryConfig.preview->token != command.review)) {
                 failure("Open a current library preview before applying changes.");
@@ -950,54 +959,79 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                     return;
                 }
             }
-            if (rekey && libraryConfig.folders.empty()) {
-                failure("Add a music folder first.");
-                return;
-            }
             const auto backup = preferences / "Library Backups" /
                 (std::to_string(SDL_GetTicksNS()) + "-" + std::to_string(SDL_rand_bits()));
             auto relocation = type == Type::LibraryApply ? std::move(relocationPreview) : std::nullopt;
             clearLibraryPreview();
             app.player.playing = false;
             const auto snapshot = settingsSnapshot();
-            if (rekey) {
-                rekeyProgress.checked.store(0, std::memory_order_relaxed);
-                rekeyProgress.total.store(0, std::memory_order_relaxed);
-            }
             libraryJob = startMusicJob([database, backup, snapshot, relocation = std::move(relocation),
-                                        deleting, target, &rekeyProgress](std::stop_token stop) {
+                                        target](std::stop_token stop) {
                 std::filesystem::create_directories(backup);
                 if (!saveConfigFile(backup / "playback.conf", snapshot))
                     throw std::runtime_error("DeckDS could not back up playback settings.");
                 if (relocation)
                     relocateMusicLibrary(database, *relocation, backup / "library.sqlite", stop);
-                else if (deleting)
-                    deleteMusicFolder(database, target, backup / "library.sqlite", stop);
                 else
-                    rekeyMusicIndex(database, backup / "library.sqlite", rekeyProgress, stop);
+                    deleteMusicFolder(database, target, backup / "library.sqlite", stop);
                 LibraryConfigResult result;
                 result.folders = musicFolders(database);
                 result.catalog = loadMusicIndex(database);
                 result.aliases = musicIdAliases(database);
                 result.backup = backup.string();
                 result.rescan = relocation.has_value();
-                result.message = result.rescan ? "Library relocated." : deleting ? "Library deleted." : "ReKey complete.";
+                result.message = result.rescan ? "Library relocated." : "Library deleted.";
                 return result;
             });
-            rekeying = rekey;
             return;
         }
         clearLibraryPreview();
-        libraryJob = startMusicJob([database, type, target, text, settings = command.librarySettings,
+        if (type == Type::LibrarySync) {
+            if (!libraryConfig.syncSupported) {
+                failure("Library sync is unavailable.");
+                return;
+            }
+            const auto folder = std::ranges::find(libraryConfig.folders, target, &MusicFolder::id);
+            if (folder == libraryConfig.folders.end() || !folder->enabled || folder->syncUrl.empty()) {
+                failure("Choose an enabled library with a Sync URL.");
+                return;
+            }
+            syncProgress.checked.store(0, std::memory_order_relaxed);
+            syncProgress.total.store(0, std::memory_order_relaxed);
+            app.musicSync.emplace();
+        }
+        libraryJob = startMusicJob([database, type, target, text, &syncProgress, settings = command.librarySettings,
                                     enabled = command.value != 0, &previousSyncUrl](std::stop_token stop) {
             LibraryConfigResult result;
             const auto syncUrl = settings ? std::optional<std::string_view>(settings->syncUrl) : std::nullopt;
-            if (type == Type::LibraryAdd) {
-                addMusicFolder(database, target, text, previousSyncUrl, syncUrl.value_or(std::string_view{}));
+            const auto quality = settings ? settings->syncQuality : std::nullopt;
+            const auto removeDeleted = settings ? settings->syncRemoveDeleted : std::nullopt;
+            if (type == Type::LibrarySync) {
+                auto sync = syncMusicFolder(database, target, syncProgress, stop);
+                result.removedSongIds = std::move(sync.removedSongIds);
+                result.rescan = true;
+                result.message = "Sync complete. " + std::to_string(sync.updated) + " updated, " +
+                    std::to_string(sync.unchanged) + " unchanged.";
+                if (sync.kept)
+                    result.message += " " + std::to_string(sync.kept) + " existing copies kept.";
+                if (sync.removed)
+                    result.message += " " + std::to_string(sync.removed) + " removed.";
+                if (sync.retained)
+                    result.message += " " + std::to_string(sync.retained) + " locally changed files kept.";
+                if (sync.removalsUnavailable)
+                    result.message += " Update the server to sync deletions.";
+                if (sync.failed) {
+                    result.message += " " + std::to_string(sync.failed) + " failed.";
+                    result.error = result.message + " " + sync.firstError;
+                    SDL_Log("%s", result.error.c_str());
+                }
+            } else if (type == Type::LibraryAdd) {
+                addMusicFolder(database, target, text, previousSyncUrl, syncUrl.value_or(std::string_view{}),
+                               quality.value_or(defaultMusicSyncQuality), removeDeleted.value_or(true));
                 result.rescan = true;
                 result.message = "Music folder added.";
             } else if (type == Type::LibraryRename) {
-                renameMusicFolder(database, target, text, syncUrl);
+                result.renamedSongIds = renameMusicFolder(database, target, text, syncUrl, quality, removeDeleted, stop);
                 result.message = "Library settings saved.";
             } else if (type == Type::LibrarySyncUrl) {
                 setMusicSyncUrl(database, target, text);
@@ -1041,9 +1075,8 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
         state.bluetooth = app.webBluetooth();
         state.libraryConfig = libraryConfig;
         state.libraryConfig.busy = choosingMusicFolder || !canManageLibrary();
-        if (rekeying)
-            state.libraryConfig.rekey = WebConfigState::Scan{rekeyProgress.checked.load(std::memory_order_acquire),
-                                                           rekeyProgress.total.load(std::memory_order_relaxed), false};
+        if (app.musicSync)
+            state.libraryConfig.sync = WebConfigState::Scan{app.musicSync->checked, app.musicSync->total, false};
         if (const auto* track = app.player.track()) {
             state.track = track->title;
             state.artist = track->artist;
@@ -1359,10 +1392,10 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                     break;
                 case Type::LibraryAdd:
                 case Type::LibraryRename:
+                case Type::LibrarySync:
                 case Type::LibrarySyncUrl:
                 case Type::LibrarySetEnabled:
                 case Type::LibraryDelete:
-                case Type::LibraryRekey:
                 case Type::LibraryPreviewRelocate:
                 case Type::LibraryApply:
                     if (!choosingMusicFolder)
@@ -1408,6 +1441,13 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Music Folder", choice->error.c_str(), textWindow);
             }
         }
+        if (auto target = std::exchange(app.musicSyncRequested, std::nullopt);
+            target && !choosingMusicFolder && canManageLibrary()) {
+            WebConfigCommand command{WebConfigCommand::Type::LibrarySync};
+            command.target = std::move(*target);
+            startLibraryCommand(command);
+            nextWebPublish = 0;
+        }
         if (const auto mode = std::exchange(app.musicRescanRequested, std::nullopt);
             mode && !choosingMusicFolder && app.canScanMusic()) {
             if (startMusicScan(*mode)) {
@@ -1449,7 +1489,7 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
             app.dismissMissingFiles();
         }
         if (libraryJob.valid() && libraryJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-            rekeying = false;
+            const bool finishedSync = std::exchange(app.musicSync, std::nullopt).has_value();
             ++libraryConfig.revision;
             nextWebPublish = 0;
             try {
@@ -1485,12 +1525,24 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 } else if (firstLibrary) {
                     app.player.setMediaLibrary({});
                 }
+                if (!result.renamedSongIds.empty()) {
+                    app.player.remapSongIds(result.renamedSongIds);
+                    saveChangedSettings();
+                }
+                if (!result.removedSongIds.empty()) {
+                    app.removeMediaTracks(result.removedSongIds);
+                    saveChangedSettings();
+                }
+                if (!result.error.empty())
+                    libraryConfig.error = std::move(result.error);
                 libraryConfig.message = std::move(result.message);
                 libraryConfig.backup = std::move(result.backup);
                 if (result.rescan)
                     startMusicScan();
             } catch (const std::exception& error) {
                 libraryConfig.error = error.what();
+                if (finishedSync && syncProgress.checked.load(std::memory_order_relaxed))
+                    startMusicScan();
                 libraryMessage = "Library operation failed.";
                 SDL_Log("Library operation failed: %s", error.what());
             }
@@ -1525,6 +1577,11 @@ int run(bool separate, bool kiosk, bool swapDisplays, bool bluetoothDemo,
                 app.musicScan->checked = scanProgress.checked.load(std::memory_order_acquire);
                 app.musicScan->total = scanProgress.total.load(std::memory_order_relaxed);
             }
+        }
+        app.libraryActionsBusy = choosingMusicFolder || libraryJob.valid();
+        if (app.musicSync) {
+            app.musicSync->checked = syncProgress.checked.load(std::memory_order_acquire);
+            app.musicSync->total = syncProgress.total.load(std::memory_order_relaxed);
         }
         app.update(dt);
         if (manageWifiRadio) {
